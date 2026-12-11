@@ -6,8 +6,10 @@ the owner's personal identity. `sync` takes this repo's current commit, checks e
 byte, the message and the identity with the repo guard, and only then writes objects, builds the
 tree, commits and moves the branch, only if its tip is still the one read. The publish copy's own
 LICENSE is kept. It never pushes: the owner pushes, every other week.
-Limit: someone who can edit the owner's git configuration can make git run programs; this module
-turns hooks off but does not defend against that.
+Limits: someone who can edit the owner's git configuration can make git run programs; this module
+turns hooks off but does not defend against that. If another process makes the publish branch
+symbolic after the final check and its referent still points to the expected commit, sync can
+replace the symbolic ref with a direct ref and record success; the referent stays unchanged.
 
 Local only (never in either repo), in $SHIV_HOME/publish/:
   config.json  {"target", "remote", "branch", "name", "email"}: the approved bare clone, its branch
