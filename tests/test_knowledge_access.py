@@ -230,6 +230,15 @@ class WriteReceipt(unittest.TestCase):
                           ("failed", "t2", None, hashlib.sha256(b"new\n").hexdigest()),
                           ("pending", "t3", hashlib.sha256(b"new\n").hexdigest(), None)])
 
+    def test_a_pattern_with_dot_segments_still_matches_the_event_path(self):
+        with tempfile.TemporaryDirectory() as home:
+            target = Path(home, "notes", "a.md")
+            target.parent.mkdir()
+            Path(home, "config.json").write_text(json.dumps({"writes": {"receipts": [home + "/./notes/*"]}}))
+            self.assertEqual(self.hook(home, "pre", target).returncode, 0)
+            line = json.loads(Path(home, "writes.log").read_text())
+        self.assertEqual((line["phase"], line["path"]), ("pending", str(target)))
+
     def test_a_receipt_that_cannot_be_written_blocks_the_write(self):
         with tempfile.TemporaryDirectory() as home:
             target = Path(home, "a.md")
