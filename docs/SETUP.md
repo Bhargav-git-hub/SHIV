@@ -110,15 +110,16 @@ Access for OpenShiv sessions, all in the same machine-local config:
 - `"deny"`: paths that Claude's file tools and sandboxed shell commands may not read (credentials,
   transcripts, caches). The sandbox, which the apply turns on, refuses a denied path however a
   command builds it ("Operation not permitted"). Not covered: hooks, local MCP servers, and commands
-  the owner lets leave the sandbox. Leaving it matches the ask rule
-  `Bash(dangerouslyDisableSandbox:true)`; the docs say no mode auto-approves an explicit ask rule,
-  and headless sessions in default and auto mode were refused (an interactive auto-mode session was
-  not tested). For such a command `scripts/read_guard.py` checks the command text only.
-- `"writes"`: `"allow"` (the Edit and Write tools write without asking), `"ask"` (always asks, in
-  any permission mode: instructions, skills, settings, memory indexes), `"deny"` (never written) and
-  `"receipts"` (absolute or `~/` paths; each write by a file tool, Edit, Write, MultiEdit or
-  NotebookEdit, logged by
-  `scripts/write_receipt.py` in `$SHIV_HOME/writes.log`: pending
+  the owner lets leave the sandbox. Leaving it means a Bash call with `dangerouslyDisableSandbox`
+  set, which the ask rule `Bash(dangerouslyDisableSandbox:true)` matches (Claude Code's "match by
+  input parameter" rules). Checked headless in auto mode with the sandbox on: the same escape ran
+  without the rule and was refused with it; an interactive session shows the ask as a prompt (not
+  observed here). For such a command `scripts/read_guard.py` checks the command text only.
+- `"writes"`: `"allow"` (the file tools write without asking), `"ask"` (the file tools always ask,
+  in any permission mode: instructions, skills, settings, memory indexes), `"deny"` (the file tools
+  never write them) and `"receipts"` (absolute or `~/` paths, matched against the absolute,
+  normalized path a file tool was given; each write by Edit, Write, MultiEdit or NotebookEdit is
+  logged by `scripts/write_receipt.py` in `$SHIV_HOME/writes.log`: pending
   with sha256 before, then done or failed with sha256 after, all with the tool call's id). A write
   whose pending line cannot be written is blocked. A pending line with nothing after it leaves the
   outcome unknown: refused, not finished, or finished without its line. Shell commands leave no
@@ -130,7 +131,7 @@ What is written without asking:
   sensitive, such as Claude memory, even when an allow rule covers them.
 - Sandboxed shell commands: the session folder, the per-user temp folder and `$SHIV_HOME`, except
   its control files (policy, tool lists, audit logs, the monitor token, the publish copy's identity
-  and hooks) and every `"ask"` path. A git command that would rewrite an ask path, such as an
+  and hooks) and every `"ask"` and `"deny"` path. A git command that would rewrite an ask path, such as an
   AGENTS.md in an agent worktree, has to leave the sandbox, so it asks.
 - The `$SHIV_HOME` grant sits in the user settings, so it holds in every project where the sandbox
   is turned on; today that is only `~/SHIV`. With Claude Code 2.1.325 the sandbox ignored write

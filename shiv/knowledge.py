@@ -26,16 +26,17 @@ folders, so edits in them follow the write rules. Deny rules use Claude Code's p
 the home folder, // for the filesystem root, ** for any depth). Claude's file tools enforce them, and
 so does Claude Code's shell sandbox, which the apply turns on: a sandboxed command that reaches a
 denied path gets "Operation not permitted", however it builds the path. Not covered: hooks, local MCP
-servers, and commands the owner lets leave the sandbox (the ask rule
-Bash(dangerouslyDisableSandbox:true); headless sessions in default and auto mode were refused); for
-those commands scripts/read_guard.py checks the command text only.
+servers, and commands the owner lets leave the sandbox. Leaving it means a Bash call with
+dangerouslyDisableSandbox set, which the ask rule Bash(dangerouslyDisableSandbox:true) matches
+(Claude Code's "match by input parameter" rules). For those commands scripts/read_guard.py checks
+the command text only.
 
-Write access: "writes" {"allow": paths the Edit and Write tools write without asking, "ask": paths
-that always ask (in any permission mode: instructions, skills, settings), "deny": paths never
-written, "receipts": absolute or ~/ paths whose writes by a file tool are logged by
-scripts/write_receipt.py in $SHIV_HOME/writes.log}. Claude Code applies deny, then ask, then allow. Shell commands may write the
-session folder, the temp folder and $SHIV_HOME except its control files (CONTROL_FILES), never an
-"ask" path. The sandbox of Claude Code 2.1.325 ignored write grants from a project's settings, so
+Write access: "writes" {"allow": paths the file tools write without asking, "ask": paths the file
+tools always ask about (in any permission mode: instructions, skills, settings), "deny": paths the
+file tools never write, "receipts": absolute or ~/ paths whose writes by a file tool are logged by
+scripts/write_receipt.py in $SHIV_HOME/writes.log}. Claude Code applies deny, then ask, then allow.
+Sandboxed shell commands may write the session folder, the temp folder and $SHIV_HOME except its
+control files (CONTROL_FILES), never an "ask" or "deny" path. The sandbox of Claude Code 2.1.325 ignored write grants from a project's settings, so
 --user opens $SHIV_HOME in the user settings.
 """
 from __future__ import annotations
@@ -108,16 +109,16 @@ def _rules(v, tool):
 
 
 def receipt_patterns(cfg):
-    """writes.receipts as absolute fnmatch patterns. Each must be an absolute or ~/ path; the apply
+    """writes.receipts as absolute, normalized fnmatch patterns. Each must be an absolute or ~/ path; the apply
     and scripts/write_receipt.py both use this, so a value the apply accepts is the value the hook
     matches. ValueError for anything else, including a "writes" that is not an object."""
-    writes = cfg.get("writes", {})
-    if not isinstance(writes, dict):
-        raise ValueError("writes must be an object")
-    found = writes.get("receipts", [])
+    if not isinstance(cfg, dict) or not isinstance(cfg.get("writes", {}), dict):
+        raise ValueError("the config and its writes must be objects")
+    found = cfg.get("writes", {}).get("receipts", [])
     if not _rules(found, None) or not all(p.startswith(("/", "~/")) for p in found):
         raise ValueError("writes.receipts must be a list of absolute or ~/ paths")
-    return [os.path.expanduser(p) for p in found]
+    # The hook matches the absolute, normalized path the tool was given (links are not resolved).
+    return [os.path.normpath(os.path.expanduser(p)) for p in found]
 
 
 def _edit(rule):
@@ -179,7 +180,8 @@ def access():
     # above to them; ask paths are closed to the shell (the Edit tool asks), and leaving the sandbox asks.
     # Every ask path is closed to the shell too, so a git command that would rewrite one (AGENTS.md in an
     # agent worktree) has to leave the sandbox, which asks the owner.
-    sandbox = {"enabled": True, "failIfUnavailable": True, "filesystem": {"denyWrite": [_sandbox_path(a) for a in ask]}}
+    closed = ask + [_edit(d) for d in writes.get("deny") or []]
+    sandbox = {"enabled": True, "failIfUnavailable": True, "filesystem": {"denyWrite": [_sandbox_path(a) for a in closed]}}
     # The sandbox ignores write grants from a project's settings, so $SHIV_HOME is opened in the user
     # settings; with the sandbox off (every other project today) the entries do nothing.
     user = {"allowWrite": [str(SHIV_HOME)], "denyWrite": [str(SHIV_HOME / c) for c in CONTROL_FILES]}

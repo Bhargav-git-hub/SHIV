@@ -87,7 +87,9 @@ class Access(unittest.TestCase):
                                                         "Edit(~/notes/**)"])
         self.assertEqual(data["permissions"]["ask"], ["Edit(~/.claude/skills/**)", "Edit(//**/AGENTS.md)",
                                                       "Bash(dangerouslyDisableSandbox:true)"])
-        self.assertEqual(data["sandbox"]["filesystem"]["denyWrite"], ["~/.claude/skills/**", "/**/AGENTS.md"])
+        self.assertEqual(data["sandbox"]["filesystem"]["denyWrite"], ["~/.claude/skills/**", "/**/AGENTS.md",
+                                                                      "~/.codex/auth.json"])
+        self.assertEqual(knowledge.receipt_patterns({"writes": {"receipts": ["/tmp/./notes/*"]}}), ["/tmp/notes/*"])
         self.assertEqual(data["hooks"]["PreToolUse"][2]["matcher"], "Edit|Write|MultiEdit|NotebookEdit")
         self.assertIn("Edit(~/.codex/auth.json)", data["permissions"]["deny"])
         pre = data["hooks"]["PreToolUse"]
@@ -240,7 +242,7 @@ class WriteReceipt(unittest.TestCase):
             self.assertEqual(self.hook(home, "pre", target).returncode, 2)
             Path(home, "config.json").write_text(json.dumps({"writes": {"receipts": str(target)}}))
             self.assertEqual(self.hook(home, "pre", target).returncode, 2)  # a string, not a list
-            for cfg in ({"writes": []}, {"writes": {"receipts": ["a.md"]}}):  # not an object; relative
+            for cfg in ({"writes": []}, {"writes": {"receipts": ["a.md"]}}, []):  # not objects; relative
                 Path(home, "config.json").write_text(json.dumps(cfg))
                 self.assertEqual(self.hook(home, "pre", target).returncode, 2, cfg)
 
