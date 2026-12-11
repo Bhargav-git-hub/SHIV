@@ -4,6 +4,10 @@ agent must read. Pointers and hashes only; contents stay where they are and neve
   python3 -m shiv.knowledge build     index the configured sources
   python3 -m shiv.knowledge check     what changed, disappeared or passed its review age since the build
   python3 -m shiv.knowledge brief     the ordered reading list (policies first) with versions
+  python3 -m shiv.knowledge access [--apply SETTINGS]
+                                      the folders OpenShiv sessions may read and the paths they may
+                                      never read, as Claude Code permissions; --apply merges them
+                                      into a settings file (an OpenShiv session's settings.local.json)
 
 Sources: "knowledge" in $SHIV_HOME/config.json, a list of
   {"glob": "~/path/*.md", "kind": "policy|rules|memory|project|reference", "data": "company",
@@ -11,6 +15,11 @@ Sources: "knowledge" in $SHIV_HOME/config.json, a list of
 Markdown links in an indexed file are followed one level, and only to files inside a source's
 root: its "root" folder if given, else the folder of a wildcard glob, else the named file alone.
 Knowledge goes only to engines cleared for company data (shiv.engines).
+
+Read access: "roots" (folders an OpenShiv session and its agents may read and search) and "deny"
+(paths never read: credentials, session transcripts, caches) in the same config. Both stay on this
+machine. A root inside another root is dropped. Deny rules use Claude Code's path syntax (~/ for the
+home folder, ** for any depth). The file tools honour them; a shell command is not covered by them.
 """
 from __future__ import annotations
 
@@ -55,6 +64,61 @@ def _root(src):
         return Path(pattern).resolve()
     head = pattern[:m.start()]
     return Path(head if head.endswith("/") else os.path.dirname(head)).resolve()
+
+
+ALWAYS_DENY = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/id_rsa*)",
+               "Read(**/id_ed25519*)", "Read(**/.git-credentials)", "Read(**/.netrc)", "Read(**/credentials*.json)"]
+
+
+def access():
+    """{"additionalDirectories": [...], "deny": [...]} from the config's "roots" and "deny"."""
+    try:
+        cfg = json.loads((SHIV_HOME / "config.json").read_text())
+    except (OSError, ValueError):
+        cfg = {}
+    roots = []
+    for r in cfg.get("roots") or []:
+        path = Path(os.path.expanduser(r)).resolve()
+        if path.is_dir():
+            roots.append(path)
+    kept = sorted({r for r in roots if not any(o != r and o in r.parents for o in roots)})
+    deny = []
+    for rule in ALWAYS_DENY + ["Read(%s)" % d if not d.startswith("Read(") else d for d in cfg.get("deny") or []]:
+        if rule not in deny:
+            deny.append(rule)
+    return {"additionalDirectories": [str(r) for r in kept], "deny": deny}
+
+
+APPLIED = SHIV_HOME / "knowledge" / "applied.json"
+
+
+def apply_access(settings):
+    """Merge access() into a Claude Code settings file, replacing only what an earlier apply added
+    (recorded in $SHIV_HOME/knowledge/applied.json) and keeping everything else."""
+    settings = Path(settings).expanduser()
+    data = json.loads(settings.read_text()) if settings.exists() else {}
+    try:
+        before = json.loads(APPLIED.read_text()).get(str(settings), {})
+    except (OSError, ValueError):
+        before = {}
+    want = access()
+    perms = data.setdefault("permissions", {})
+    for key, new in (("additionalDirectories", want["additionalDirectories"]), ("deny", want["deny"])):
+        ours = set(before.get(key, []))
+        kept = [x for x in perms.get(key, []) if x not in ours]
+        perms[key] = kept + [x for x in new if x not in kept]
+    tmp = settings.with_name(settings.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, settings)
+    record = {}
+    try:
+        record = json.loads(APPLIED.read_text())
+    except (OSError, ValueError):
+        pass
+    record[str(settings)] = want
+    APPLIED.parent.mkdir(parents=True, exist_ok=True)
+    APPLIED.write_text(json.dumps(record, indent=1) + "\n")
+    return {"settings": str(settings), "folders": len(want["additionalDirectories"]), "deny_rules": len(want["deny"])}
 
 
 def _inside(path, roots):
@@ -182,14 +246,17 @@ def brief(company=True, linked=False):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="shiv.knowledge", allow_abbrev=False)
-    ap.add_argument("cmd", choices=["build", "check", "brief"])
+    ap.add_argument("cmd", choices=["build", "check", "brief", "access"])
     ap.add_argument("--linked", action="store_true", help="brief: include files reached through links")
+    ap.add_argument("--apply", metavar="SETTINGS", help="access: merge into this Claude Code settings file")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "build":
             out = build()
         elif a.cmd == "check":
             out = check()
+        elif a.cmd == "access":
+            out = apply_access(a.apply) if a.apply else access()
         else:
             text, used = brief(linked=a.linked)
             print(text)

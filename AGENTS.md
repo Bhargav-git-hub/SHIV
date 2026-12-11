@@ -68,6 +68,10 @@
   always wins, and a status without a live signal says so ("running" is unconfirmed). Live work
   returns tool names, times and counts only, never tool inputs: a linked transcript can still hold
   text copied from elsewhere.
+- Knowledge access for OpenShiv sessions is machine-local: `"roots"` and `"deny"` in
+  `$SHIV_HOME/config.json`, applied with `python3 -m shiv.knowledge access --apply
+  ~/SHIV/.claude/settings.local.json`. Never put a company path or name in the repo; deny rules cover
+  file tools only, not shell commands.
 - Two copies: this repo (this Mac, work history) and the publish copy (`$SHIV_HOME/publish/SHIV.git`,
   a bare clone of the owner's personal GitHub repo, personal identity, on top of his LICENSE commit;
   approved target and identity in `$SHIV_HOME/publish/config.json`). The post-commit hook runs
