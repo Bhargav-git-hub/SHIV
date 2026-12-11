@@ -1,0 +1,13 @@
+# Runtime data lives in $SHIV_HOME (~/.shiv), project material in project workspaces.
+data/
+runs/
+projects/
+*.db
+*.sqlite*
+*.jsonl
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+.claude/settings.local.json
+shiv/monitor/ui/node_modules/

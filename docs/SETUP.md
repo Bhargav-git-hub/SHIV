@@ -1,0 +1,112 @@
+# Setting up OpenShiv
+
+OpenShiv needs Python 3.11+ and git. Everything else is optional and detected.
+
+## On a new machine
+
+```sh
+git clone <bundle or remote> SHIV && cd SHIV
+python3 -m shiv.setup            # idempotent; prints what it did and what it left alone
+python3 -m shiv.setup --check    # report only
+python3 -m shiv.monitor.server   # local monitor; open the URL it prints
+```
+
+Changing the monitor page needs Node 20.19 or later: `cd shiv/monitor/ui && npm ci && npm run build`.
+
+What setup does:
+- creates `$SHIV_HOME` (default `~/.shiv`) with a `config.json` template (no sources, no knowledge,
+  default engines) and an empty `denylist.txt`;
+- installs the repo's pre-commit and pre-push guard hooks;
+- runs the isolation self-test;
+- links Shiv's role definitions for Claude Code when `claude` is installed.
+
+It never overwrites an existing file or hook without saying so.
+
+Optional, by hand:
+- the walls (Claude Code on macOS; `docs/ORG.md`). The installer looks for the repo at
+  `~/SHIV`; for a checkout anywhere else, run it from the checkout root as
+  `sudo SHIV_REPO="$PWD" scripts/install_walls.sh`, and pass the same variable to the root-owned
+  copy for updates;
+- the Claude desktop connector (`shiv/mcp_server.py`).
+
+Moving the repo: `python3 -m shiv.setup export --out ../SHIV.bundle`. It checks every file
+version on the branch with the guard, then writes a bundle of that branch only. Whether a given
+machine may receive the code is the owner's policy decision. Runtime data, adapters and the
+knowledge pack never travel with it.
+
+## Support matrix (verified 2026-12-10)
+
+| Platform | Isolation backend | Status |
+|---|---|---|
+| macOS 27 (this machine) | `sandbox-exec` | self-test passed; project adapter stages and validator trials run |
+| Linux | bubblewrap (`bwrap`) | implemented; **unverified** (no Linux host run yet). Its self-test fails until host Unix sockets are blocked (seccomp), so it refuses |
+| Windows | through WSL2 (Linux) | **unverified**; no native Windows backend, so native Windows refuses |
+
+| Engine | Kind | Status on this machine |
+|---|---|---|
+| Claude Code (`claude -p --agent`) | agentic, tools | verified: validator trials end to end. No settings files load (managed settings only), and every command goes through `shiv/isolated.py` |
+| Codex (`codex exec`) | agentic, own sandbox | runs. Here its commands need approval a headless run cannot give. It runs in its own sandbox, outside Shiv's isolation, so it gets no tool roles: only reviews of evidence put in the packet |
+| command-line model (for example a local runner) | text only | verified with a stub command only; no local model installed here |
+
+Anything not listed as verified has not been run.
+
+Owner decisions (2026-12-10):
+- Codex stays an engine for review roles only (evidence in the packet; it runs in its own sandbox,
+  outside Shiv's isolation).
+- On macOS, a process that leaves its process group after a command ends is not tracked (it stays
+  sandboxed; replay commands cannot create processes). Documented limit.
+- Linux qualification (blocking host Unix sockets) is follow-up work on a Linux host.
+- VS Code's Source Control stays off in Shiv workspaces by default.
+
+## Engines and company data
+
+`$SHIV_HOME/config.json`:
+
+```json
+"engines": {"claude": {"kind": "claude", "data": "company", "model": "claude-opus-5-5"},
+            "codex":  {"kind": "codex",  "data": "company", "tools": false},
+            "local":  {"kind": "command", "data": "company", "local": true,
+                       "argv": ["<model runner>", "<model>"]}},
+"roles":   {"validator": {"engine": "claude"}}
+```
+
+- `data: "company"` means the owner has cleared that engine to receive company knowledge and
+  project packets. Any other engine is refused before anything is sent.
+- A command engine marked `local` runs isolated with no network at all, so the model must run in
+  that process (not behind a local service).
+- `tools: false` marks an engine that cannot run commands on this machine; roles that need tools
+  refuse it.
+- Project code never runs in a Claude engine's own shell: its Bash tool is denied outright, and
+  every command goes through the `run` tool of the local `shiv-isolated` MCP server (read-only, no
+  network, only inside Shiv's review or run folders or a worktree a run created). Before any Claude
+  run that uses tools, Shiv proves this on the machine with the same configuration: a direct shell
+  command must not run, and a command through `run` must. The evidence is Claude's own start tool
+  list and recorded tool calls plus a random file's hash returned by `run`, from a probe that must
+  finish with a success result as its last event. It runs before every tool-using launch (managed
+  policy can change without any file changing, so a pass is never reused; about $0.10 each); every
+  result is logged to `$SHIV_HOME/engine-qualifications.jsonl`. (Verified
+  2026-12-10 for the review and edit profiles; a control run with Bash allowed failed the check.) The `run` tool must
+  be on the walls' MCP allowlist (`auto_tools.json`).
+- The VS Code workspace shows edits live, with VS Code's git integration off (git would run
+  repository-configured helpers outside the sandbox). Do not trust the workspace when asked.
+
+## Knowledge pack (machine-local)
+
+`"knowledge"` in `$SHIV_HOME/config.json` lists the instruction, policy, memory and project files
+agents must read on this machine:
+
+```json
+{"glob": "~/path/*.md", "kind": "policy", "data": "company", "required": true, "root": "~/path/"}
+```
+
+- `python3 -m shiv.knowledge build`: indexes them, as paths and hashes only.
+- `check`: shows what changed, disappeared or carries dated facts 60+ days old. The resume brief
+  runs it at session start.
+- `brief`: the reading list, policies first.
+
+Every task packet carries the reading list, and the run records which file versions the task saw.
+A missing required source stops the packet. Links are followed one level, inside a source's root.
+
+The pack never leaves the machine, never enters the repo, and goes only to engines cleared for
+company data. A new machine starts with an empty list. Something from a conversation reaches the
+pack only after it is saved to a memory or instruction file.
