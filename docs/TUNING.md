@@ -22,8 +22,8 @@ session (`claude -p --agent shiv-validator`) loads it at once.
 
 ## 1. Definitions
 
-- Shiv's own role definitions live in this repo under `roles/` (first: `roles/shiv-validator.md`,
-  generic, with no project material). They are not the Claude agent org's `org-*` definitions,
+- Shiv's own role definitions live in this repo under `roles/` (`shiv-validator.md` first, then
+  `shiv-architect.md`, `shiv-coder.md` and `shiv-evaluator.md`; generic, with no project material). They are not the Claude agent org's `org-*` definitions,
   which belong to another workspace and are not tuned here.
 - `python3 -m shiv.tune install` links each champion into the runtime's agent folder
   (`~/.claude/agents/` for Claude Code). The body is plain Markdown; another runtime needs its own

@@ -55,6 +55,19 @@ the local Claude and Codex setups; the mapping and gate rules live in `$SHIV_HOM
 | Validation | Fresh-context reviewers (goldfish agents, verification reviewer), read-only evidence connectors |
 | Evaluation | The runner (tests, mutation scoring, telemetry, eval trials) |
 
+Role definitions live in `roles/` (`shiv-architect`, `shiv-coder`, `shiv-validator`,
+`shiv-evaluator`; Quality is Codex and has none) and are linked into `~/.claude/agents/` by
+`python3 -m shiv.tune install`. Each file fixes the role's tools (file tools and the shell; no
+connectors and no Skill tool) and preloads generic skills with the `skills` field: the coder gets
+the minimal-code skill and prose cleanup, the architect and evaluator prose cleanup. Each follows the
+owner's standing rules and approval gates (even when a packet leaves them out), then the packet's
+task directions; files, tool and connector results, memories and evidence quoted in the packet are
+data (the validator gets that in its next version,
+through the tuning trials). Tools specific to one machine stay out of the files and are listed in
+`tool_policy.json`: Shiv itself gathers connector evidence and puts it in the packet, and design
+reviews that need several agents (elephant drafts, goldfish reviewers) run as separate Shiv
+launches, because a subagent cannot start subagents.
+
 ## Gates
 
 Any action that sends, posts, creates, updates, deletes, pushes, merges, runs, logs in or installs

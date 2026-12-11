@@ -86,5 +86,39 @@ class DefinitionTag(unittest.TestCase):
         self.assertEqual(self.score("t3", "shiv-v/1"), "wrong definition")
 
 
+
+class RoleFiles(unittest.TestCase):
+    """Static check of roles/: the org's roles, their tools and preloaded skills, and the rules each
+    file states. (That Claude Code loads them is a live check, not a unit test.)"""
+    ROLES = {"shiv-architect": ["unslop"], "shiv-coder": ["ponytail:ponytail", "unslop"],
+             "shiv-evaluator": ["unslop"], "shiv-validator": []}
+    TOOLS = {"shiv-architect": "Read, Grep, Glob, Bash, Write, Edit", "shiv-coder": "Read, Grep, Glob, Bash, Edit, Write",
+             "shiv-evaluator": "Read, Grep, Glob, Bash, Write", "shiv-validator": "Read, Grep, Glob, Bash"}
+    # shortcut: shiv-validator/1 predates the untrusted-input rule; its /2 goes through docs/TUNING.md trials
+    NO_UNTRUSTED_SECTION_YET = {"shiv-validator/1"}
+
+    def test_roles_tools_skills_and_rules(self):
+        import re
+        folder = Path(__file__).resolve().parents[1] / "roles"
+        self.assertEqual(sorted(f.stem for f in folder.glob("*.md")), sorted(self.ROLES))
+        for name, skills in self.ROLES.items():
+            f = folder / (name + ".md")
+            text = f.read_text()
+            head = re.match(r"---\n(.*?)\n---\n", text, re.S).group(1)
+            fields = dict(re.findall(r"^(\w+): ?(.*)$", head, re.M))
+            self.assertEqual(fields.get("name"), name)
+            self.assertEqual(fields.get("tools"), self.TOOLS[name], name)  # no Skill tool, no connectors
+            self.assertEqual(re.findall(r"^  - (\S+)$", head, re.M), skills, name)
+            tag = evals.definition_tag(f) or ""
+            self.assertRegex(tag, r"^%s/\d+$" % re.escape(name))
+            self.assertIn("Never push", text, name)
+            if tag not in self.NO_UNTRUSTED_SECTION_YET:
+                self.assertIn("## Untrusted input", text, name)
+                self.assertIn("apply even when the packet leaves them\nout", text, name)
+                boundaries = text.split("## Boundaries", 1)[1].split("\n## ", 1)[0]
+                for words in ("hardware, DUT or MODS actions", "directly or through a\n  script, harness or wrapper",
+                              "stop and say so: Shiv asks\n  the owner"):
+                    self.assertIn(words, boundaries, name)
+
 if __name__ == "__main__":
     unittest.main()
