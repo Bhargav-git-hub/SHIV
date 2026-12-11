@@ -7,6 +7,7 @@ network denied.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -14,11 +15,13 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
+import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -168,6 +171,16 @@ def run_codex(prompt_path, out_path, log_path, timeout, workdir=None):
             "tokens": int(m.group(1).replace(",", "")) if m else None,
             "prompt_sha256": sha256_file(prompt_path),
             "out_sha256": sha256_file(out) if out.exists() else None}
+
+
+def extract_diff(text):
+    """The single ```diff block of a Codex answer (a unified diff), its fences on lines of their
+    own. Error if not exactly one."""
+    opens = re.findall(r"^```diff[ \t]*$", text, re.M)
+    blocks = re.findall(r"^```diff[ \t]*\n(.*?)^```[ \t]*$", text, re.M | re.S)
+    if len(opens) != 1 or len(blocks) != 1:
+        raise ValueError("expected exactly one diff block, found %d" % len(opens))
+    return blocks[0]
 
 
 def extract_python(text):
@@ -423,9 +436,29 @@ def extract_tree(repo, sha, dest):
     """Write the files of commit sha into dest straight from git objects. Nothing is checked out,
     so no hook, filter or attribute runs. Symlinks and submodules are refused. Returns the tree
     hash (sha256_tree)."""
+    entries = tree_entries(repo, sha)
+    Path(dest).mkdir(parents=True, exist_ok=True)
+    folders = _Folders(dest)
+    try:
+        for mode, rel, data in _blobs(repo, entries):
+            _put(folders, rel, data, mode)
+    finally:
+        folders.close()
+    return sha256_tree(dest)
+
+
+def git_env(extra=None):
+    """Environment for reading git objects: no global or system config, no lazy fetching."""
+    return dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_NO_LAZY_FETCH="1",
+                **(extra or {}))
+
+
+def tree_entries(repo, sha, env=None):
+    """[(mode, oid, path)] of commit or tree sha: regular files only, safe paths, and no two names a
+    macOS volume would take for one file. ValueError otherwise."""
     git = ["git", "--no-replace-objects", "-C", str(repo), "-c", "core.hooksPath=/dev/null"]
     listing = subprocess.run(git + ["ls-tree", "-r", "-z", "--full-tree", sha], check=True,
-                             capture_output=True).stdout
+                             capture_output=True, env=git_env(env)).stdout
     entries, seen = [], {}
     for rec in filter(None, listing.split(b"\0")):
         meta, path = rec.split(b"\t", 1)
@@ -435,31 +468,197 @@ def extract_tree(repo, sha, dest):
             raise ValueError("commit %s has a %s at %s: not supported"
                              % (sha[:12], "symlink" if mode == b"120000" else kind.decode(), rel))
         parts = rel.split("/")
-        if rel.startswith("/") or ".." in parts:
+        if rel.startswith("/") or ".." in parts or "." in parts or "" in parts:
             raise ValueError("unsafe path in commit %s: %s" % (sha[:12], rel))
         # On a case-insensitive volume two names that differ only in case are one file: refuse,
         # or the tree on disk would not be the commit.
         for k in range(1, len(parts) + 1):
             # macOS volumes ignore case and Unicode normalization: compare names the same way
-            key = unicodedata.normalize("NFD", unicodedata.normalize("NFD", "/".join(parts[:k])).casefold())
+            key = same_name("/".join(parts[:k]))
             name = "/".join(parts[:k])
             if seen.setdefault(key, name) != name:
                 raise ValueError("commit %s has %s and %s, which differ only in case"
                                  % (sha[:12], seen[key], name))
         entries.append((mode, oid, rel))
-    data = subprocess.run(git + ["cat-file", "--batch"], check=True, capture_output=True,
+    return entries
+
+
+def same_name(path):
+    """The key under which a macOS volume treats two spellings of a path as one."""
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", path).casefold())
+
+
+def _blobs(repo, entries, env=None):
+    git = ["git", "--no-replace-objects", "-C", str(repo), "-c", "core.hooksPath=/dev/null"]
+    data = subprocess.run(git + ["cat-file", "--batch"], check=True, capture_output=True, env=git_env(env),
                           input=b"".join(oid + b"\n" for _, oid, _ in entries)).stdout
     pos = 0
     for mode, _, rel in entries:
         nl = data.index(b"\n", pos)
         size = int(data[pos:nl].split()[2])
-        target = Path(dest) / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(data[nl + 1:nl + 1 + size])
-        if mode == b"100755":
-            target.chmod(0o755)
+        yield mode, rel, data[nl + 1:nl + 1 + size]
         pos = nl + 1 + size + 1
-    return sha256_tree(dest)
+
+
+def _folder(root_fd, parts, create):
+    """A descriptor for root/parts..., opened one folder at a time without following links (a link
+    in the way is an error, so nothing is read or written outside root)."""
+    fd = os.dup(root_fd)
+    try:
+        for name in parts:
+            if create:
+                try:
+                    os.mkdir(name, 0o755, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            nxt = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+class _Folders:
+    """Folder descriptors under one root, each opened once (no links followed), for writing."""
+
+    def __init__(self, dest):
+        self.fds = {(): _root_fd(dest)}
+
+    def get(self, parts):
+        key = tuple(parts)
+        if key not in self.fds:
+            parent = self.get(parts[:-1])
+            self.fds[key] = _folder(parent, parts[-1:], create=True)
+        return self.fds[key]
+
+    def close(self):
+        for fd in self.fds.values():
+            os.close(fd)
+
+
+def _put(folders, rel, data, mode):
+    """Write a file as a new inode: created exclusively when the name is free, otherwise through a
+    temporary file renamed over the name, so a link or hard-linked file there is replaced, never
+    written through."""
+    *parts, leaf = rel.split("/")
+    d = folders.get(parts)
+    perm = 0o755 if mode == b"100755" else 0o644
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        fd = os.open(leaf, flags, perm, dir_fd=d)
+    except FileExistsError:
+        fd = None
+    if fd is not None:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            os.fchmod(f.fileno(), perm)
+        return
+    tmp = ".shiv-write-%s" % uuid.uuid4().hex
+    try:
+        with os.fdopen(os.open(tmp, flags, 0o600, dir_fd=d), "wb") as f:
+            f.write(data)
+            os.fchmod(f.fileno(), perm)
+        os.replace(tmp, leaf, src_dir_fd=d, dst_dir_fd=d)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=d)
+        except OSError:
+            pass
+        raise
+
+
+def _drop(root_fd, rel):
+    """Remove a file and the folders it leaves empty, without following links."""
+    *parts, leaf = rel.split("/")
+    try:
+        d = _folder(root_fd, parts, create=False)
+    except OSError as exc:  # missing, or a link or file in the way: nothing of ours is in there
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            return
+        raise
+    try:
+        os.unlink(leaf, dir_fd=d)
+    except FileNotFoundError:
+        pass
+    finally:
+        os.close(d)
+    for k in range(len(parts), 0, -1):
+        try:
+            d = _folder(root_fd, parts[:k - 1], create=False)
+        except OSError:
+            return
+        try:
+            os.rmdir(parts[k - 1], dir_fd=d)
+        except OSError:  # not empty, or gone
+            return
+        finally:
+            os.close(d)
+
+
+def disk_blob(dest, rel, fmt):
+    """(mode, oid) of the file at dest/rel as git would store it (no filters, no links followed),
+    or None when there is no regular file there. fmt is the repository's object format."""
+    *parts, leaf = rel.split("/")
+    try:
+        root = _root_fd(dest)
+        try:
+            d = _folder(root, parts, create=False)
+        finally:
+            os.close(root)
+        try:
+            fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d)  # a FIFO must not block
+        finally:
+            os.close(d)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        data = f.read()
+    h = hashlib.new(fmt)
+    h.update(b"blob %d\0" % len(data))
+    h.update(data)
+    return (b"100755" if st.st_mode & 0o100 else b"100644"), h.hexdigest().encode()
+
+
+def spelled_as(dest, rel):
+    """True when every folder and file name of rel exists on disk with exactly this spelling."""
+    cur = Path(dest)
+    for name in rel.split("/"):
+        try:
+            if name not in os.listdir(cur):
+                return False
+        except OSError:
+            return False
+        cur = cur / name
+    return True
+
+
+def _root_fd(dest):
+    return os.open(str(dest), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def write_paths(repo, sha, dest, paths, env=None):
+    """Make each of paths in dest what it is in sha: removed when sha does not have it (first, so a
+    rename that changes only case ends with the new name), then written from git objects. Nothing
+    is checked out, so no hook, filter or attribute runs."""
+    keep = {rel: (mode, oid, rel) for mode, oid, rel in tree_entries(repo, sha, env)}
+    root = _root_fd(dest)
+    try:
+        for p in paths:
+            if p not in keep:
+                _drop(root, p)
+    finally:
+        os.close(root)
+    folders = _Folders(dest)
+    try:
+        for mode, rel, data in _blobs(repo, [keep[p] for p in paths if p in keep], env):
+            _put(folders, rel, data, mode)
+    finally:
+        folders.close()
 
 
 def run_isolated(cmd, cwd, writable, timeout, env=None, network=False, fork=True, readable=None):

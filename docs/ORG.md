@@ -8,7 +8,7 @@ Owner (board)
 └── Shiv — CEO (orchestrator, main Claude Code session)
     ├── Director of Architecture   (architect)  designs, interfaces, decision records
     │   └── managers / engineers    e.g. interface designer, failure-mode analyst
-    ├── Director of Engineering    (coder)      builds in an assigned worktree
+    ├── Director of Engineering    (coder)      builds in an assigned worktree (Claude, or Codex patches)
     │   ├── Manager, <module>                    owns one module or workstream
     │   │   └── Engineers                        logic, interfaces/classes, integration
     │   └── Manager, <module>

@@ -9,6 +9,7 @@
                               --task T --candidate COMMIT --evidence TEXT
   python3 -m shiv.runner advance --run R --stage S [--agreement FILE]
   python3 -m shiv.runner codex --run R --task T --prompt FILE --workdir DIR --timeout S
+  python3 -m shiv.runner codex-patch --run R --task T --prompt FILE --worktree DIR --timeout S
   python3 -m shiv.runner freeze --run R --task T --suite-dir DIR
   python3 -m shiv.runner test --run R --task T --repo DIR --commit C --timeout S
   python3 -m shiv.runner mutate --run R --task T --repo DIR --commit C --target FILE [--limit N]
@@ -23,11 +24,15 @@ Prints JSON. Exit 2 on a refused step (flow, budget or freeze rule).
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
+import hashlib
 import json
 import os
 import shutil
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 from shiv import adapter as adapters
@@ -179,7 +184,8 @@ def cmd_worktree_remove(store, a):
     path = str(Path(a.path).resolve())
     if ad is None or path not in made:
         raise flow.FlowError("%s is not a worktree this run created" % a.path)
-    stages.remove_worktree(ad, path)
+    with worktree_lock(a.run, path):
+        stages.remove_worktree(ad, path)
     store.event(a.run, "worktree_removed", {"path": path}, actor="runner")
     return {"removed": path}
 
@@ -235,6 +241,73 @@ def cmd_codex(store, a):
     store.event(a.run, "codex_finished", res, task_id=a.task, actor=task["role"])
     store.set_task_state(a.task, "done" if res["ok"] else "failed", actor="runner")
     return res
+
+
+@contextlib.contextmanager
+def worktree_lock(run, path):
+    """One runner step at a time per worktree (codex-patch, worktree-remove). Agents or people
+    writing the worktree directly are not fenced by it."""
+    lock_dir = RUNS_DIR / run / "locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with open(lock_dir / (hashlib.sha256(path.encode()).hexdigest()[:16] + ".lock"), "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise flow.FlowError("another runner step holds %s" % path)
+        yield
+
+
+def cmd_codex_patch(store, a):
+    """Codex as patch author for a coder task: the locked read-only Codex command runs on the prompt
+    file, and its answer must hold one ```diff block, which the runner commits in the task's worktree
+    (stages.apply_patch). Each call keeps its prompt copy, answer, log and journal in a folder of
+    its own."""
+    ad = bound(store, a.run)
+    task = store.task(a.task)
+    if ad is None or task["run_id"] != a.run or task["role"] != "coder":
+        raise flow.FlowError("codex-patch needs a coder task of a run with an adapter")
+    path = str(Path(a.worktree).resolve())
+    made = [e["data"] for e in store.events(a.run, "worktree_created")
+            if e["data"]["path"] == path and e["data"]["task"] == a.task]
+    if not made or path in {e["data"]["path"] for e in store.events(a.run, "worktree_removed")}:
+        raise flow.FlowError("%s is not a live worktree of task %s" % (a.worktree, a.task))
+    name, email = (stages.git(ad["repo"], "config", key).stdout.strip() for key in ("user.name", "user.email"))
+    if not (name and email):
+        raise flow.FlowError("set git user.name and user.email for %s first" % ad["repo"])
+    with worktree_lock(a.run, path):
+        (RUNS_DIR / a.run / "codex").mkdir(parents=True, exist_ok=True)
+        own = Path(tempfile.mkdtemp(prefix="patch-", dir=RUNS_DIR / a.run / "codex"))
+        prompt = own / "prompt.txt"
+        shutil.copyfile(a.prompt, prompt)  # the bytes Codex is given are the bytes recorded
+        n = len(store.events(a.run, "codex_launched")) + 1
+        out, log = own / "out.md", own / "log.txt"
+        base = stages.git(path, "rev-parse", "--verify", "refs/heads/%s^{commit}" % made[-1]["branch"]).stdout.strip()
+        launch = store.event(a.run, "codex_launched", {"n": n, "timeout": a.timeout, "purpose": "patch",
+                                                       "dir": str(own), "base": base},
+                             task_id=a.task, actor=task["role"])
+        res = procs.run_codex(prompt, out, log, a.timeout)
+        res.update(out=str(out), log=str(log), launch=launch)
+        store.event(a.run, "codex_finished", res, task_id=a.task, actor=task["role"])
+        answer = out.read_bytes() if out.exists() else b""
+        bound_to = {"n": n, "dir": str(own), "answer_sha256": hashlib.sha256(answer).hexdigest(),
+                    "branch": made[-1]["branch"], "base": base}
+        try:
+            if not res["ok"]:
+                raise stages.StageError("Codex did not finish (exit %s)" % res["exit"])
+            try:
+                patch = procs.extract_diff(answer.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise stages.StageError("Codex's answer has no usable diff: %s" % exc)
+            done = stages.apply_patch(ad, path, made[-1]["branch"], patch, task["scope"], (name, email),
+                                      "Codex patch for task %s: %s\n" % (a.task, task["title"]),
+                                      own / "journal.json", expect_base=base)
+        except stages.StageError as exc:  # PatchFailed: checked objects joined the repository, landing failed
+            kind = "codex_patch_failed" if isinstance(exc, stages.PatchFailed) else "codex_patch_refused"
+            store.event(a.run, kind, dict(bound_to, reason=str(exc)), task_id=a.task, actor="runner")
+            raise
+    done.update(bound_to, patch_sha256=hashlib.sha256(patch.encode()).hexdigest())
+    store.event(a.run, "codex_patch", done, task_id=a.task, actor="runner")
+    return done
 
 
 def cmd_freeze(store, a):
@@ -319,6 +392,10 @@ def main(argv=None):
     for k in ("--run", "--task", "--prompt", "--workdir"):
         s.add_argument(k, required=True)
     s.add_argument("--timeout", type=float, default=900)
+    s = sub.add_parser("codex-patch")
+    for flag in ("--run", "--task", "--prompt", "--worktree"):
+        s.add_argument(flag, required=True)
+    s.add_argument("--timeout", type=int, required=True)
     s = sub.add_parser("freeze")
     for k in ("--run", "--task", "--suite-dir"):
         s.add_argument(k, required=True)
@@ -391,6 +468,8 @@ def main(argv=None):
             out = cmd_advance(store, a)
         elif a.cmd == "codex":
             out = cmd_codex(store, a)
+        elif a.cmd == "codex-patch":
+            out = cmd_codex_patch(store, a)
         elif a.cmd == "freeze":
             out = cmd_freeze(store, a)
         elif a.cmd == "test":

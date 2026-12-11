@@ -46,6 +46,16 @@
 - The commit guard checks the staged blobs: after removing a denylisted term, `git add` again.
 - Codex under `codex exec` cannot run commands on this machine (the approval request fails). Put
   the evidence in its prompt; its spec tests run here unmodified.
+- Codex writes code only as a patch: `python3 -m shiv.runner codex-patch` takes the one ```diff
+  block of its answer and commits it in the coder task's worktree (stages.apply_patch docstring).
+  Refused by the checks (event codex_patch_refused, no objects left): out of scope or protected
+  (letter case ignored), instruction files (AGENTS.md, AGENTS.override.md, CLAUDE.md), `.claude/`,
+  `.codex/`, `.mcp.json`, git attributes, submodules or hook folders, links, files in the way,
+  tracked files changed on disk, or a branch that moved while Codex worked. After that the objects
+  are in the repository; a failure to land is codex_patch_failed and is undone (a failed undo is
+  reported, with journal.json in the call's folder). The lock fences runner steps only, not agents
+  writing the worktree. Integration still needs test and validate gates from tasks outside the
+  build side and an evaluate gate, all on that commit.
 - Changes to `scripts/bash_gate.py`, `scripts/mcp_gate.py`, `$SHIV_HOME/auto_tools.json` or the ask
   rules take effect only after the owner runs the installer. The run tool
   (`mcp__shiv-isolated__run`) must stay on the MCP allowlist.

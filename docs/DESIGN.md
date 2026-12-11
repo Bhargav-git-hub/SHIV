@@ -33,7 +33,7 @@ out of the repo). Nothing is pushed without the owner's yes.
 |---|---|---|---|
 | shiv-orchestrator | Claude Code main session (L0) | plans, validates and launches tasks, integrates, monitors, tunes | judges its own work |
 | shiv-architect | lead | design options, interfaces, decision records, failure modes | writes production code |
-| shiv-coder | lead; may request specialists (logic, interfaces, integration) | implements in an assigned worktree; writes its own unit tests | edits the acceptance suite that judges it |
+| shiv-coder | lead; may request specialists (logic, interfaces, integration) | implements in an assigned worktree (Claude edits it; Codex returns a patch the runner applies with `codex-patch`); writes its own unit tests | edits the acceptance suite that judges it |
 | shiv-tester | Codex (read-only `codex exec`), from the agreed spec and interfaces | writes the acceptance suite before seeing coder tests or fixes | edits code |
 | shiv-validator | Claude, fresh context | checks claims, docs and results against primary evidence | changes what it validates |
 | shiv-evaluator | lead | runs eval harnesses on held-out cases | tunes on the held-out set |

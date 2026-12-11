@@ -9,12 +9,15 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 
 from shiv.adapter import in_scope
-from shiv.runner.procs import extract_tree, run_isolated, run_unittest, sha256_file, sha256_tree
+from shiv.runner.procs import (disk_blob, extract_tree, run_isolated, run_unittest, same_name, sha256_file,
+                               sha256_tree, spelled_as, tree_entries, write_paths)
 from shiv.runner.store import RUNS_DIR
 from shiv.telemetry.collect import SHIV_HOME
 
@@ -29,9 +32,9 @@ def _digest(obj):
     return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
 
 
-def git(repo, *args, text=True):
+def git(repo, *args, text=True, env=None):
     return subprocess.run(["git", "--no-replace-objects", "-C", str(repo), "-c", "core.hooksPath=/dev/null"]
-                          + list(args), capture_output=True, text=text)
+                          + list(args), capture_output=True, text=text, env=env)
 
 
 def check_candidate(adapter, sha):
@@ -298,11 +301,25 @@ def make_worktree(adapter, branch, owner_task):
 
 def remove_worktree(adapter, path):
     """Remove a worktree Shiv created, only when it holds no uncommitted edits."""
-    # status runs repository-configured helpers (fsmonitor, filters), so it runs isolated
+    try:
+        dirty = worktree_status(adapter, path).strip()
+    except StageError as exc:
+        raise StageError("%s; not removed" % exc)
+    if dirty:
+        raise StageError("%s has uncommitted edits; not removed" % path)
+    args, env = controlled_git(adapter["repo"])
+    r = subprocess.run(args + ["worktree", "remove", str(path)], env=env, capture_output=True, text=True)
+    if r.returncode:
+        raise StageError("git worktree remove failed: %s" % r.stderr.strip())
+
+
+def worktree_status(adapter, path):
+    """`git status --porcelain` of a registered worktree of the adapter's repository."""
+    # status runs isolated, with repository-configured helpers (fsmonitor, filters, hooks) turned off
     # The worktree's git metadata, validated against the owner repository's registered worktrees
     # before the sandbox may read it ("gitdir: <path>" may be relative to the worktree).
     if adapter is None:
-        raise StageError("removing a worktree needs the run's adapter (the trusted repository)")
+        raise StageError("reading a worktree's status needs the run's adapter (the trusted repository)")
     dot_git = Path(path) / ".git"
     try:
         if dot_git.is_symlink():  # it could borrow another worktree's registration
@@ -313,7 +330,7 @@ def remove_worktree(adapter, path):
         gitdir = (Path(path) / pointer.split(":", 1)[1].strip()).resolve(strict=True)
         common = (gitdir / Path(gitdir, "commondir").read_text().strip()).resolve(strict=True)
     except (OSError, ValueError, RuntimeError):
-        raise StageError("%s has no readable git worktree metadata; not removed" % path)
+        raise StageError("%s has no readable git worktree metadata" % path)
     # git's own back-pointer proves the metadata belongs to this worktree; the adapter, when given,
     # must own the repository
     try:
@@ -325,17 +342,211 @@ def remove_worktree(adapter, path):
     repo_git = Path(git(adapter["repo"], "rev-parse", "--path-format=absolute",
                         "--git-common-dir").stdout.strip()).resolve()
     if not registered or common != repo_git:
-        raise StageError("%s is not a registered worktree of %s; not removed" % (path, adapter["repo"]))
-    st = run_isolated(["git", "-c", "core.fsmonitor=false", "status", "--porcelain"], path, [], 120,
-                      readable=[path, gitdir, common])
+        raise StageError("%s is not a registered worktree of %s" % (path, adapter["repo"]))
+    args, _ = controlled_git(path)  # filters replaced by cat, hooks and fsmonitor off: no project code
+    st = run_isolated(args + ["-c", "submodule.recurse=false", "status", "--porcelain", "--ignore-submodules=all"],
+                      path, [], 120, readable=[path, gitdir, common],
+                      env={"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_LAZY_FETCH": "1"})
     if st["exit"] != 0 or st["problems"]:
-        raise StageError("could not read the status of %s; not removed" % path)
-    if st["output"].strip():
-        raise StageError("%s has uncommitted edits; not removed" % path)
-    args, env = controlled_git(adapter["repo"])
-    r = subprocess.run(args + ["worktree", "remove", str(path)], env=env, capture_output=True, text=True)
-    if r.returncode:
-        raise StageError("git worktree remove failed: %s" % r.stderr.strip())
+        raise StageError("could not read the status of %s" % path)
+    return st["output"]
+
+
+# Files a Codex patch never changes, at any depth and in any letter case: git attributes and
+# submodules (they steer later checkouts), agent and tool approval config, and agent instructions
+# (the owner approves those). A project's gate scripts and hooks belong in the adapter's "protected".
+PATCH_REFUSED_NAMES = {".gitattributes", ".gitmodules", ".mcp.json", "agents.md", "agents.override.md",
+                       "claude.md", "claude.local.md"}
+PATCH_REFUSED_FOLDERS = {".git", ".claude", ".codex", ".githooks", ".husky"}
+
+
+def _in_the_way(root, rel):
+    """True when something already sits at rel, or a link or file sits where one of its folders
+    goes (checked with lstat, folder by folder, so no link is followed)."""
+    cur, parts = Path(root), rel.split("/")
+    for i, name in enumerate(parts):
+        cur = cur / name
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            return False
+        if i < len(parts) - 1 and not stat.S_ISDIR(st.st_mode):
+            return True
+    return True
+
+
+def _refused(path):
+    parts = [same_name(x) for x in path.split("/")]
+    return parts[-1] in PATCH_REFUSED_NAMES or bool(PATCH_REFUSED_FOLDERS.intersection(parts[:-1]))
+
+
+def _promote(quarantine, objects):
+    """Copy the quarantine's objects into the repository: each through a uniquely named temporary
+    file that is removed if the copy fails. Another process publishing the same object is harmless."""
+    for f in sorted(quarantine.rglob("*")):
+        if f.is_file():
+            dest = objects / f.relative_to(quarantine)
+            if dest.exists():
+                continue
+            dest.parent.mkdir(exist_ok=True)
+            part = dest.with_name("%s.shiv-%s" % (dest.name, uuid.uuid4().hex))
+            try:
+                shutil.copyfile(f, part)
+                os.replace(part, dest)
+            except OSError:
+                try:
+                    os.unlink(part)
+                except OSError:
+                    pass
+                raise
+
+
+class PatchFailed(StageError):
+    """The patch passed every check and its objects joined the repository, then landing it failed."""
+
+
+def apply_patch(adapter, path, branch, patch, scope, identity, message, journal, expect_base=None):
+    """Commit a unified diff onto the branch of a run worktree. The git calls replace the
+    repository's filter drivers with cat and turn hooks, fsmonitor and submodule recursion off;
+    status checks also run sandboxed.
+
+    The patch is applied to a scratch index with new objects in a quarantine folder, so a patch
+    refused by the checks leaves nothing in the repository (StageError). Checks: check_diff and the
+    name rules against the branch tip (expect_base, when given, must still be the tip); files it
+    adds must not be shadowed by untracked or ignored ones; every tracked file it touches must still
+    hold the tip's content on disk, whatever the index flags say. Then the objects join the
+    repository and the branch moves only if it is still at the tip. From there a failure is
+    PatchFailed: the changed paths are rewritten (no links followed, new inodes), and the worktree
+    must be clean with every path spelled as in the commit; otherwise the branch, files and index
+    are put back. A failed undo says so. `journal` (JSON) records base, commit, paths and the state
+    (moving, not moved, done, undone, inconsistent); if the runner is killed it may still say
+    "moving": the branch is then at base or commit, and the files match one of them or are mixed.
+    Assumes nothing else writes the worktree meanwhile: the runner's lock fences only runner steps."""
+    try:
+        dirty = worktree_status(adapter, path).strip()
+    except StageError as exc:
+        raise StageError("%s; patch not applied" % exc)
+    if dirty:
+        raise StageError("%s has uncommitted edits; patch not applied" % path)
+    args, env = controlled_git(path)
+
+    def run(*a, extra=None, data=None):
+        r = subprocess.run(args + list(a), env=dict(env, GIT_NO_LAZY_FETCH="1", **(extra or {})), input=data,
+                           capture_output=True)
+        if r.returncode:
+            raise StageError("git %s failed: %s" % (a[0], r.stderr.decode(errors="replace").strip()))
+        return r.stdout.decode().strip()
+    ref = "refs/heads/" + branch
+    if run("symbolic-ref", "HEAD") != ref:
+        raise StageError("%s is not on branch %s" % (path, branch))
+    head = run("rev-parse", "--verify", ref + "^{commit}")
+    if expect_base and head != expect_base:
+        raise StageError("the branch moved from %s to %s while Codex worked; patch not applied"
+                         % (expect_base[:12], head[:12]))
+    try:
+        old = {rel: (mode, oid) for mode, oid, rel in tree_entries(path, head)}  # the undo restores these
+    except ValueError as exc:
+        raise StageError("the branch tip cannot be restored by the runner (%s); patch not applied" % exc)
+    objects = Path(run("rev-parse", "--path-format=absolute", "--git-common-dir")) / "objects"
+    with tempfile.TemporaryDirectory(prefix="shiv-patch-") as tmp:
+        quarantine = Path(tmp) / "objects"
+        quarantine.mkdir()
+        q = {"GIT_OBJECT_DIRECTORY": str(quarantine), "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)}
+        scratch = dict(q, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        (Path(tmp) / "change.patch").write_bytes(patch.encode())
+        run("read-tree", head, extra=scratch)
+        try:
+            run("apply", "--cached", "--whitespace=nowarn", str(Path(tmp) / "change.patch"), extra=scratch)
+        except StageError as exc:
+            raise StageError("the patch does not apply: %s" % exc)
+        tree = run("write-tree", extra=scratch)
+        if tree == run("rev-parse", head + "^{tree}"):
+            raise StageError("the patch changes nothing")
+        paths = check_diff(adapter, head, tree, scope, "patch", env=dict(os.environ, **q))
+        refused = [p for p in paths if _refused(p)]
+        if refused:
+            raise StageError("patch refused: %s %s instructions, approval or git config"
+                             % (", ".join(refused), "is" if len(refused) == 1 else "are"))
+        try:
+            new = {rel for _, _, rel in tree_entries(path, tree, q)}  # files only, safe names, no case clashes
+        except ValueError as exc:
+            raise StageError("patch refused: %s" % exc)
+        gone = {same_name(p) for p in paths if p in old}
+        shadowed = [p for p in paths if p not in old and same_name(p) not in gone and _in_the_way(path, p)]
+        if shadowed:
+            raise StageError("patch refused: untracked or ignored files are in the way: %s" % ", ".join(shadowed))
+        fmt = run("rev-parse", "--show-object-format")
+        changed = [p for p in paths if p in old and disk_blob(path, p, fmt) != old[p]]
+        if changed:
+            raise StageError("patch refused: changed on disk although git reports no edit: %s" % ", ".join(changed))
+        who = {"GIT_AUTHOR_NAME": identity[0], "GIT_AUTHOR_EMAIL": identity[1],
+               "GIT_COMMITTER_NAME": identity[0], "GIT_COMMITTER_EMAIL": identity[1]}
+        commit = run("commit-tree", "--no-gpg-sign", tree, "-p", head, extra=dict(q, **who), data=message.encode())
+        try:
+            _promote(quarantine, objects)  # the checked objects join the repository
+            promoted = None
+        except OSError as exc:
+            promoted = exc
+
+    def note(state, **more):  # replaced whole, so an interrupted update keeps the last record
+        part = Path("%s.%s" % (journal, uuid.uuid4().hex))
+        try:
+            part.write_text(json.dumps(dict({"worktree": str(path), "branch": branch, "base": head, "commit": commit,
+                                             "paths": paths, "state": state}, **more), indent=1))
+            os.replace(part, journal)
+        except OSError:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+            raise
+    if promoted is not None:
+        try:
+            note("not moved", error=str(promoted), objects="some may have joined the repository")
+        except OSError:
+            pass
+        raise PatchFailed("the patch's objects could not all join the repository (%s); some may have; "
+                          "the branch and files were not changed" % promoted)
+    try:
+        note("moving")
+        run("update-ref", "-m", "OpenShiv: Codex patch", ref, commit, head)
+    except (OSError, StageError) as exc:
+        try:
+            note("not moved", error=str(exc))
+        except OSError:
+            pass
+        raise PatchFailed("the patch did not land (%s); the branch and files were not changed" % exc)
+    try:
+        write_paths(path, commit, path, paths)
+        run("read-tree", commit)
+        if worktree_status(adapter, path).strip():
+            raise StageError("the worktree does not match the patch commit after writing")
+        misspelled = [p for p in paths if p in new and not spelled_as(path, p)]
+        if misspelled:
+            raise StageError("on disk these are not spelled as in the commit: %s" % ", ".join(misspelled))
+    except Exception as exc:
+        undo = []
+        for step in (lambda: run("update-ref", "-m", "OpenShiv: Codex patch undone", ref, head, commit),
+                     lambda: write_paths(path, head, path, paths), lambda: run("read-tree", head)):
+            try:
+                step()
+            except Exception as err:  # keep going: each step undoes a separate part
+                undo.append(str(err))
+        try:
+            note("undone" if not undo else "inconsistent", error=str(exc), undo_errors=undo)
+            unrecorded = ""
+        except OSError as err:
+            unrecorded = "; the journal could not be written (%s)" % err
+        if undo:
+            raise PatchFailed("patch failed (%s) and the undo did not finish (%s); see %s%s"
+                              % (exc, "; ".join(undo), journal, unrecorded))
+        raise PatchFailed("patch failed and was undone: %s%s" % (exc, unrecorded))
+    done = {"commit": commit, "base": head, "paths": paths}
+    try:
+        note("done")
+    except OSError as exc:  # the patch landed; only its journal is missing
+        done["journal_error"] = str(exc)
+    return done
 
 
 def live_draft(run_id, adapter, stage, sha, evidence):
@@ -383,22 +594,35 @@ def integrate_check(store, run_id, adapter, candidate, scope):
                                  % (st["name"], ", ".join(sorted(ev["changed"]))))
         elif g["verdict"] != "pass":
             raise StageError("%s gate is %s" % (st["name"], g["verdict"]))
+    check_diff(adapter, adapter["base_sha"], candidate, scope, "candidate diff")
+
+
+def _within(path, prefixes):
+    """in_scope, comparing names the way a macOS volume does (case and Unicode form ignored)."""
+    return in_scope(same_name(path), [same_name(p) for p in prefixes])
+
+
+def check_diff(adapter, base, target, scope, what, env=None):
+    """The paths a diff from base to target (commits or trees) changes. Refused when one leaves the
+    task scope or the adapter's write scope, is protected, or is a link or submodule."""
     raw = git(adapter["repo"], "diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z",
-              adapter["base_sha"], candidate, "--", text=False)
+              base, target, "--", text=False, env=env)
     if raw.returncode:
         raise StageError("git diff failed: %s" % raw.stderr.decode(errors="replace").strip())
     fields = raw.stdout.split(b"\0")
-    bad = []
+    bad, paths = [], []
     for meta, raw_path in zip(fields[0::2], fields[1::2]):
         if not meta:
             continue
         path = os.fsdecode(raw_path)
+        paths.append(path)
         new_mode = meta.decode().split()[1]
         if new_mode in ("120000", "160000"):
             bad.append("%s adds a %s" % (path, "symlink" if new_mode == "120000" else "submodule"))
-        elif not in_scope(path, scope) or not in_scope(path, adapter["write_scope"]):
+        elif not _within(path, scope) or not _within(path, adapter["write_scope"]):
             bad.append("%s is outside the task scope" % path)
-        elif in_scope(path, adapter["protected"]):
+        elif _within(path, adapter["protected"]):
             bad.append("%s is protected" % path)
     if bad:
-        raise StageError("candidate diff refused: " + "; ".join(bad))
+        raise StageError("%s refused: %s" % (what, "; ".join(bad)))
+    return paths

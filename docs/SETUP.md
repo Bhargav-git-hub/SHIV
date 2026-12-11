@@ -45,14 +45,15 @@ knowledge pack never travel with it.
 | Engine | Kind | Status on this machine |
 |---|---|---|
 | Claude Code (`claude -p --agent`) | agentic, tools | verified: validator trials end to end. No settings files load (managed settings only), and every command goes through `shiv/isolated.py` |
-| Codex (`codex exec`) | agentic, own sandbox | runs. Here its commands need approval a headless run cannot give. It runs in its own sandbox, outside Shiv's isolation, so it gets no tool roles: only reviews of evidence put in the packet |
+| Codex (`codex exec`) | agentic, own sandbox | runs. Here its commands need approval a headless run cannot give. It runs in its own sandbox, outside Shiv's isolation, so it gets no tool roles: reviews of evidence put in the packet, and patches for coder tasks that the runner applies (`codex-patch`; verified once live on a synthetic project) |
 | command-line model (for example a local runner) | text only | verified with a stub command only; no local model installed here |
 
 Anything not listed as verified has not been run.
 
 Owner decisions (2026-12-10):
 - Codex stays an engine for review roles only (evidence in the packet; it runs in its own sandbox,
-  outside Shiv's isolation).
+  outside Shiv's isolation). 2026-12-11: the owner added Codex as a patch author for coder tasks. It
+  still edits nothing itself; the runner checks its diff and commits it (`codex-patch`).
 - On macOS, a process that leaves its process group after a command ends is not tracked (it stays
   sandboxed; replay commands cannot create processes). Documented limit.
 - Linux qualification (blocking host Unix sockets) is follow-up work on a Linux host.
