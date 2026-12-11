@@ -166,6 +166,14 @@ class Publish(unittest.TestCase):
             publish.git = real
         self.assertEqual(git(self.dst, "log", "-1", "--format=%B", "main").strip(), "elsewhere")
 
+    def test_a_symbolic_branch_is_never_followed(self):
+        tip = git(self.dst, "rev-parse", "main").strip()
+        git(self.dst, "update-ref", "refs/heads/other", tip)
+        git(self.dst, "symbolic-ref", "refs/heads/main", "refs/heads/other")  # same tip, other branch
+        with self.assertRaises(publish.Refused):
+            self.sync()
+        self.assertEqual(git(self.dst, "rev-parse", "refs/heads/other").strip(), tip)
+
     def test_a_sync_run_from_the_hook_ignores_gits_variables(self):
         script = Path(self.tmp.name) / "hook.py"
         script.write_text("import sys\nsys.path.insert(0, %r)\nfrom pathlib import Path\nfrom shiv import publish\n"

@@ -143,6 +143,8 @@ def _sync(quiet, source):
     target = check_target(cfg, source)
     head = git(source, "rev-parse", "HEAD").decode().strip()      # pinned for the whole run
     ref = "refs/heads/" + cfg.get("branch", "main")
+    if ok(target, "symbolic-ref", "-q", ref):
+        raise Refused("%s in the publish copy is a symbolic ref; only a plain branch is published" % ref)
     old = git(target, "rev-parse", "--verify", ref).decode().strip()
     state = load("state.json") or {}
     if state.get("source") == head and state.get("dest") == old:
@@ -200,9 +202,11 @@ def _sync(quiet, source):
         line = next(l for l in header.splitlines() if l.startswith(role + " "))
         if not line.startswith("%s %s <%s> " % (role, cfg["name"], cfg["email"])):
             raise RuntimeError("the commit's %s is not the approved identity; nothing published" % role)
-    # The branch moves only if its tip is still the one read; the reflog entry carries the approved
-    # identity too.
-    git(target, "update-ref", "-m", "OpenShiv update", ref, new, old, env=who)
+    # The branch itself moves (never a ref it might point to), and only if its tip is still the one
+    # read; the reflog entry, if any, carries the approved identity too.
+    if ok(target, "symbolic-ref", "-q", ref):
+        raise RuntimeError("%s became a symbolic ref during the sync; nothing published" % ref)
+    git(target, "update-ref", "--no-deref", "-m", "OpenShiv update", ref, new, old, env=who)
     save(head, new)
     return say(quiet, "synced %s into %s as %s" % (head[:12], target, new[:12]))
 
