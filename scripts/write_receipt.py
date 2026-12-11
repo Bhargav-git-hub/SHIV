@@ -6,10 +6,10 @@ For a file that matches one of the "receipts" patterns in $SHIV_HOME/config.json
 pre hook appends {"phase": "pending", "before"} to $SHIV_HOME/writes.log, then the post hook
 {"phase": "done", "after"} or, when the tool call failed, {"phase": "failed", "after"}: sha256 of the
 file ("absent" if it does not exist), with the path and the tool call's id. A pending line with no
-later line of the same id means the call was refused or never finished; compare the file with
-"before" to tell. If the config or the log cannot be used, the pre hook blocks the write (exit 2,
-reason on stderr): a receipt that cannot be written must not become a silent write. The post hooks
-cannot block; they report the problem on stderr.
+later line of the same id leaves the outcome unknown: the call was refused, never finished, or
+finished without its line being written; compare the file with "before". If the pending line cannot
+be written (config or log unusable), the pre hook blocks the write (exit 2, reason on stderr). The
+post hooks cannot block; they report the problem on stderr.
 
   python3 -I scripts/write_receipt.py pre|post|failed      (reads the hook input on stdin)
 """
@@ -22,15 +22,13 @@ import time
 from pathlib import Path
 
 HOME = Path(os.environ.get("SHIV_HOME", Path.home() / ".shiv"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 PHASES = {"pre": "pending", "post": "done", "failed": "failed"}
 
 
 def patterns():
-    cfg = json.loads((HOME / "config.json").read_text())  # an unreadable config is an error, not "no receipts"
-    found = (cfg.get("writes") or {}).get("receipts", [])
-    if not isinstance(found, list) or not all(isinstance(p, str) and p.strip() for p in found):
-        raise ValueError("writes.receipts in config.json must be a list of paths")
-    return [os.path.expanduser(p) for p in found]
+    from shiv.knowledge import receipt_patterns  # the same check and expansion as the apply
+    return receipt_patterns(json.loads((HOME / "config.json").read_text()))  # unreadable: an error
 
 
 def digest(path):

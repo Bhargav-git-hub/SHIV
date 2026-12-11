@@ -19,19 +19,21 @@ root: its "root" folder if given, else the folder of a wildcard glob, else the n
 Knowledge goes only to engines cleared for company data (shiv.engines).
 
 Read access: "roots" (folders an OpenShiv session and its agents may read and search) and "deny"
-(paths no tool may read: credentials, session transcripts, caches) in the same config. Both stay on
+(paths Claude's file tools and sandboxed shell commands may not read: credentials, session
+transcripts, caches) in the same config. Both stay on
 this machine. A root inside another root is dropped. Roots become Read allow rules, not working
 folders, so edits in them follow the write rules. Deny rules use Claude Code's path syntax (~/ for
 the home folder, // for the filesystem root, ** for any depth). Claude's file tools enforce them, and
 so does Claude Code's shell sandbox, which the apply turns on: a sandboxed command that reaches a
 denied path gets "Operation not permitted", however it builds the path. Not covered: hooks, local MCP
-servers, and commands the owner lets leave the sandbox (an explicit ask rule, asked in every
-permission mode); for those commands scripts/read_guard.py checks the command text only.
+servers, and commands the owner lets leave the sandbox (the ask rule
+Bash(dangerouslyDisableSandbox:true); headless sessions in default and auto mode were refused); for
+those commands scripts/read_guard.py checks the command text only.
 
 Write access: "writes" {"allow": paths the Edit and Write tools write without asking, "ask": paths
 that always ask (in any permission mode: instructions, skills, settings), "deny": paths never
-written, "receipts": paths whose every write is logged by scripts/write_receipt.py in
-$SHIV_HOME/writes.log}. Claude Code applies deny, then ask, then allow. Shell commands may write the
+written, "receipts": absolute or ~/ paths whose writes by a file tool are logged by
+scripts/write_receipt.py in $SHIV_HOME/writes.log}. Claude Code applies deny, then ask, then allow. Shell commands may write the
 session folder, the temp folder and $SHIV_HOME except its control files (CONTROL_FILES), never an
 "ask" path. The sandbox of Claude Code 2.1.325 ignored write grants from a project's settings, so
 --user opens $SHIV_HOME in the user settings.
@@ -95,6 +97,29 @@ RECEIPT_HOOK = Path(__file__).resolve().parents[1] / "scripts" / "write_receipt.
 READ_GUARD = Path(__file__).resolve().parents[1] / "scripts" / "read_guard.py"
 
 
+def _rules(v, tool):
+    """A list of plain paths (no parentheses, no line breaks), or, where tool is given, also complete
+    tool(path) rules."""
+    def one(x):
+        if not isinstance(x, str) or not x.strip() or "\n" in x:
+            return False
+        return not re.search(r"[()]", x) or bool(tool and re.fullmatch(r"%s\([^()\s][^()]*\)" % tool, x))
+    return isinstance(v, list) and all(one(x) for x in v)
+
+
+def receipt_patterns(cfg):
+    """writes.receipts as absolute fnmatch patterns. Each must be an absolute or ~/ path; the apply
+    and scripts/write_receipt.py both use this, so a value the apply accepts is the value the hook
+    matches. ValueError for anything else, including a "writes" that is not an object."""
+    writes = cfg.get("writes", {})
+    if not isinstance(writes, dict):
+        raise ValueError("writes must be an object")
+    found = writes.get("receipts", [])
+    if not _rules(found, None) or not all(p.startswith(("/", "~/")) for p in found):
+        raise ValueError("writes.receipts must be a list of absolute or ~/ paths")
+    return [os.path.expanduser(p) for p in found]
+
+
 def _edit(rule):
     return rule if rule.startswith(("Edit(", "Read(")) else "Edit(%s)" % rule
 
@@ -116,17 +141,18 @@ def access():
         raise KnowledgeError("cannot read %s (%s); nothing changed" % (SHIV_HOME / "config.json", exc))
     if not isinstance(cfg, dict):
         raise KnowledgeError("%s is not a JSON object; nothing changed" % (SHIV_HOME / "config.json"))
-    def strings(v):  # plain paths, or one complete Read(...)/Edit(...) rule
-        return isinstance(v, list) and all(isinstance(x, str) and x.strip() and "\n" not in x and (
-            not re.search(r"[()]", x) or re.fullmatch(r"(Read|Edit)\([^()\s][^()]*\)", x)) for x in v)
     writes = cfg.get("writes", {})
-    bad = [k for k in ("roots", "deny") if k in cfg and not strings(cfg[k])]
+    bad = [k for k, tool in (("roots", None), ("deny", "Read")) if k in cfg and not _rules(cfg[k], tool)]
     if not isinstance(writes, dict) or set(writes) - {"allow", "ask", "deny", "receipts"}:
         bad.append("writes")
     else:
-        bad += ["writes.%s" % k for k, v in writes.items() if not strings(v)]
+        bad += ["writes.%s" % k for k, v in writes.items() if k != "receipts" and not _rules(v, "Edit")]
+        try:
+            receipt_patterns(cfg)
+        except ValueError:
+            bad.append("writes.receipts")
     if bad:
-        raise KnowledgeError("config fields must be lists of non-empty strings: %s; nothing changed" % ", ".join(bad))
+        raise KnowledgeError("config fields with the wrong type or syntax: %s; nothing changed" % ", ".join(bad))
     roots = []
     for r in cfg.get("roots") or []:
         path = Path(os.path.expanduser(r)).resolve()

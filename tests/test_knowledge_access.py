@@ -124,6 +124,20 @@ class Access(unittest.TestCase):
             knowledge.apply_access(settings)
         self.assertEqual(settings.read_text(), before)
 
+    def test_a_rejected_config_leaves_populated_settings_and_ledger_byte_for_byte(self):
+        b = self.base
+        settings, user = b / "settings.local.json", b / "settings.json"
+        settings.write_text(json.dumps({"permissions": {"allow": ["Edit(/mine/**)"]}, "hooks": {"SessionStart": []}}))
+        user.write_text(json.dumps({"model": "opus"}))
+        self.config([str(b / "docs")], ["~/.codex/auth.json"], {"allow": ["~/notes/**"], "receipts": ["~/notes/*"]})
+        knowledge.apply_access(settings, user)
+        before = (settings.read_bytes(), user.read_bytes(), knowledge.APPLIED.read_bytes())
+        for bad in ({"writes": {"receipts": "~/notes/*"}}, {"deny": ["Read("]}, {"writes": []}):
+            (self.home / "config.json").write_text(json.dumps(bad))
+            with self.assertRaises(knowledge.KnowledgeError, msg=bad):
+                knowledge.apply_access(settings, user)
+            self.assertEqual((settings.read_bytes(), user.read_bytes(), knowledge.APPLIED.read_bytes()), before)
+
     def test_user_settings_get_only_the_runtime_folder_and_keep_their_own_entries(self):
         b = self.base
         settings, user = b / "settings.local.json", b / "settings.json"
@@ -146,7 +160,9 @@ class Access(unittest.TestCase):
         for cfg in ({"roots": [str(b / "docs")], "deny": "abc"}, {"roots": str(b / "docs")},
                     {"writes": {"allow": "~/x"}}, {"writes": {"alow": []}}, {"writes": []}, {"deny": [""]},
                     {"deny": ["Read("]}, {"deny": ["Read(~/a) Read(~/b)"]}, {"writes": {"ask": ["Bash(rm *)"]}},
-                    {"deny": ["~/a\n~/b"]}):
+                    {"deny": ["~/a\n~/b"]}, {"roots": ["Read(~/x)"]}, {"deny": ["Edit(~/x)"]},
+                    {"writes": {"allow": ["Read(~/x)"]}}, {"writes": {"receipts": ["notes/*"]}},
+                    {"writes": {"receipts": ["Edit(~/x)"]}}):
             (self.home / "config.json").write_text(json.dumps(cfg))
             with self.assertRaises(knowledge.KnowledgeError, msg=cfg):
                 knowledge.apply_access(settings)
@@ -224,6 +240,9 @@ class WriteReceipt(unittest.TestCase):
             self.assertEqual(self.hook(home, "pre", target).returncode, 2)
             Path(home, "config.json").write_text(json.dumps({"writes": {"receipts": str(target)}}))
             self.assertEqual(self.hook(home, "pre", target).returncode, 2)  # a string, not a list
+            for cfg in ({"writes": []}, {"writes": {"receipts": ["a.md"]}}):  # not an object; relative
+                Path(home, "config.json").write_text(json.dumps(cfg))
+                self.assertEqual(self.hook(home, "pre", target).returncode, 2, cfg)
 
 
 if __name__ == "__main__":

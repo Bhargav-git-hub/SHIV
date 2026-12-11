@@ -110,16 +110,19 @@ Access for OpenShiv sessions, all in the same machine-local config:
 - `"deny"`: paths that Claude's file tools and sandboxed shell commands may not read (credentials,
   transcripts, caches). The sandbox, which the apply turns on, refuses a denied path however a
   command builds it ("Operation not permitted"). Not covered: hooks, local MCP servers, and commands
-  the owner lets leave the sandbox. Leaving it matches an explicit ask rule, which Claude Code asks
-  about in every permission mode; for such a command `scripts/read_guard.py` checks the command
-  text only.
+  the owner lets leave the sandbox. Leaving it matches the ask rule
+  `Bash(dangerouslyDisableSandbox:true)`; the docs say no mode auto-approves an explicit ask rule,
+  and headless sessions in default and auto mode were refused (an interactive auto-mode session was
+  not tested). For such a command `scripts/read_guard.py` checks the command text only.
 - `"writes"`: `"allow"` (the Edit and Write tools write without asking), `"ask"` (always asks, in
   any permission mode: instructions, skills, settings, memory indexes), `"deny"` (never written) and
-  `"receipts"` (each write by a file tool, Edit, Write, MultiEdit or NotebookEdit, logged by
+  `"receipts"` (absolute or `~/` paths; each write by a file tool, Edit, Write, MultiEdit or
+  NotebookEdit, logged by
   `scripts/write_receipt.py` in `$SHIV_HOME/writes.log`: pending
-  with sha256 before, then done or failed with sha256 after, all with the tool call's id; a pending
-  line with nothing after it was refused or never finished). A write whose receipt cannot be
-  written is blocked. Shell commands leave no receipt.
+  with sha256 before, then done or failed with sha256 after, all with the tool call's id). A write
+  whose pending line cannot be written is blocked. A pending line with nothing after it leaves the
+  outcome unknown: refused, not finished, or finished without its line. Shell commands leave no
+  receipt.
 
 What is written without asking:
 - File tools: the `"allow"` paths and, in acceptEdits mode, the session folder (`~/SHIV`), never an
@@ -136,9 +139,9 @@ What is written without asking:
 
 `python3 -m shiv.knowledge access --apply ~/SHIV/.claude/settings.local.json --user
 ~/.claude/settings.json` writes all of it: permissions, hooks and the sandbox for sessions started
-in the repo, and in the user settings only the shell's write access to `$SHIV_HOME`. The sandbox
-ignores write grants from a project's settings; with the sandbox off, as in other projects today,
-those user entries do nothing. The apply replaces only entries an earlier apply added. A config that
+in the repo, and in the user settings only the shell's write access to `$SHIV_HOME` (with Claude
+Code 2.1.325 the sandbox ignored write grants from a project's settings). With the sandbox off, as
+in other projects today, those user entries do nothing. The apply replaces only entries an earlier apply added. A config that
 is unreadable or has wrongly typed fields or rules, an older ledger, or sandbox settings changed by
 hand stop it with nothing written.
 
@@ -151,8 +154,9 @@ path. To recover:
 2. In the ledger, drop every entry that is also in that earlier copy (it was there before), and key
    each file by its real path.
 3. Set `"version": 2` and apply again.
-Without an earlier copy, remove the ledger's entries from the settings file by hand, keeping those
-you added yourself, then delete the ledger and apply again.
+If several keys resolve to the same file, merge their entries under the real path first. Without an
+earlier copy, remove from the settings file only the ledger entries you know an apply added; keep
+any entry whose owner is unclear until that is settled. Then delete the ledger and apply again.
 
 Every task packet carries the reading list, and the run records which file versions the task saw.
 A missing required source stops the packet. Links are followed one level, inside a source's root.
