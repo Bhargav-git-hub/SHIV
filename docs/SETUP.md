@@ -105,18 +105,30 @@ agents must read on this machine:
 - `brief`: the reading list, policies first.
 
 Access for OpenShiv sessions, all in the same machine-local config:
-- `"roots"`: folders the session and its agents may read and search.
-- `"deny"`: paths the file tools refuse (credentials, transcripts, caches). For shell commands,
-  `scripts/read_guard.py` asks before any command whose text names a denied path; a command that
-  builds the path another way is not caught.
-- `"writes"`: `"allow"` (written without asking), `"ask"` (always asks, in any permission mode:
-  instructions, skills, settings), `"deny"` (never written) and `"receipts"` (each write logged by
-  `scripts/write_receipt.py` as pending, then done, with sha256 before and after, in
-  `$SHIV_HOME/writes.log`).
+- `"roots"`: folders the session and its agents may read and search. They become Read allow rules,
+  not working folders, so edits in them follow the write rules below.
+- `"deny"`: paths no tool may read (credentials, transcripts, caches). The file tools refuse them,
+  and so does Claude Code's shell sandbox, which the apply turns on: a shell command that reaches a
+  denied path gets "Operation not permitted", however it builds the path. A command runs outside
+  the sandbox only after the owner says yes, and for such a command `scripts/read_guard.py`, which
+  asks before any command whose text names a denied path, is the only check.
+- `"writes"`: `"allow"` (the Edit and Write tools write without asking), `"ask"` (always asks, in
+  any permission mode: instructions, skills, settings, memory indexes), `"deny"` (never written) and
+  `"receipts"` (each write logged by `scripts/write_receipt.py` in `$SHIV_HOME/writes.log`: pending
+  with sha256 before, then done or failed with sha256 after, all with the tool call's id; a pending
+  line with nothing after it was refused or never finished). A write whose receipt cannot be
+  written is blocked.
+- Shell commands may write the session folder, the temp folder and `$SHIV_HOME`, except its control
+  files (policy, tool lists, audit logs, the monitor token, the publish copy's identity and hooks)
+  and the `"ask"` paths.
 
-`python3 -m shiv.knowledge access --apply ~/SHIV/.claude/settings.local.json` writes all of it as
-Claude Code permissions and hooks for sessions started in the repo. It replaces only entries an
-earlier apply added, and an unreadable config stops it with nothing written.
+`python3 -m shiv.knowledge access --apply ~/SHIV/.claude/settings.local.json --user
+~/.claude/settings.json` writes all of it: permissions, hooks and the sandbox for sessions started
+in the repo, and in the user settings only the shell's write access to `$SHIV_HOME`. The sandbox
+ignores write grants from a project's settings; with the sandbox off, as in other projects today,
+those user entries do nothing. The apply replaces only entries an earlier apply added. A config that
+is unreadable or has wrongly typed fields, an older ledger, or sandbox settings changed by hand stop
+it with nothing written.
 
 Every task packet carries the reading list, and the run records which file versions the task saw.
 A missing required source stops the packet. Links are followed one level, inside a source's root.

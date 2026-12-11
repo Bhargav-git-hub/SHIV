@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Read guard for OpenShiv sessions: a PreToolUse hook on Bash.
 
-The file tools refuse the knowledge config's denied paths (credentials, transcripts, caches); this
-hook covers shell commands. It asks the owner before a command whose text mentions every literal
-piece of a denied path, for example both ".codex" and "auth.json". It reads the command text only,
-like the walls' shell gate, so a command that builds a path another way is not caught. An unreadable
-config makes every command ask.
+The file tools and Claude Code's shell sandbox refuse the knowledge config's denied paths
+(credentials, transcripts, caches). This hook asks the owner before a command whose text mentions
+every literal piece of a denied path, for example both ".codex" and "auth.json". Inside the sandbox
+it is a second check; for a command the owner lets run outside the sandbox it is the only one. It
+reads the command text only, so a command that builds a path another way is not caught there. An
+unreadable config makes every command ask.
 
   python3 -I scripts/read_guard.py      (reads the hook input on stdin)
 """

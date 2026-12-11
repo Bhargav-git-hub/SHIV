@@ -4,10 +4,12 @@ agent must read. Pointers and hashes only; contents stay where they are and neve
   python3 -m shiv.knowledge build     index the configured sources
   python3 -m shiv.knowledge check     what changed, disappeared or passed its review age since the build
   python3 -m shiv.knowledge brief     the ordered reading list (policies first) with versions
-  python3 -m shiv.knowledge access [--apply SETTINGS]
+  python3 -m shiv.knowledge access [--apply SETTINGS [--user USER_SETTINGS]]
                                       the folders OpenShiv sessions may read and the paths they may
                                       never read, as Claude Code permissions; --apply merges them
-                                      into a settings file (an OpenShiv session's settings.local.json)
+                                      into a settings file (an OpenShiv session's settings.local.json);
+                                      --user adds the shell's write access to $SHIV_HOME to the user
+                                      settings, the only place the sandbox takes it from
 
 Sources: "knowledge" in $SHIV_HOME/config.json, a list of
   {"glob": "~/path/*.md", "kind": "policy|rules|memory|project|reference", "data": "company",
@@ -17,17 +19,22 @@ root: its "root" folder if given, else the folder of a wildcard glob, else the n
 Knowledge goes only to engines cleared for company data (shiv.engines).
 
 Read access: "roots" (folders an OpenShiv session and its agents may read and search) and "deny"
-(paths the file tools refuse: credentials, session transcripts, caches) in the same config. Both stay
-on this machine. A root inside another root is dropped. Deny rules use Claude Code's path syntax (~/
-for the home folder, ** for any depth). The file tools enforce them; for shell commands,
-scripts/read_guard.py asks the owner before any command that names a denied path (a check of the
-command text, like the walls' shell gate, so a command that builds the path another way is not
-caught).
+(paths no tool may read: credentials, session transcripts, caches) in the same config. Both stay on
+this machine. A root inside another root is dropped. Roots become Read allow rules, not working
+folders, so edits in them follow the write rules. Deny rules use Claude Code's path syntax (~/ for
+the home folder, // for the filesystem root, ** for any depth). The file tools enforce them, and so
+does Claude Code's shell sandbox, which the apply turns on: a shell command that reaches a denied
+path gets "Operation not permitted", however it builds the path. Leaving the sandbox always asks the
+owner; scripts/read_guard.py also asks before any command whose text names a denied path, the only
+check for a command run outside the sandbox.
 
-Write access: "writes" {"allow": paths written without asking, "ask": paths that always ask (in any
-permission mode: instructions, skills, settings), "deny": paths never written, "receipts": paths whose
-every write is logged by scripts/write_receipt.py as pending then done in $SHIV_HOME/writes.log}.
-Claude Code applies deny, then ask, then allow.
+Write access: "writes" {"allow": paths the Edit and Write tools write without asking, "ask": paths
+that always ask (in any permission mode: instructions, skills, settings), "deny": paths never
+written, "receipts": paths whose every write is logged by scripts/write_receipt.py in
+$SHIV_HOME/writes.log}. Claude Code applies deny, then ask, then allow. Shell commands may write the
+session folder, the temp folder and $SHIV_HOME except its control files (CONTROL_FILES), never an
+"ask" path. The sandbox ignores write grants from a project's settings, so --user opens $SHIV_HOME in
+the user settings.
 """
 from __future__ import annotations
 
@@ -74,11 +81,16 @@ def _root(src):
     return Path(head if head.endswith("/") else os.path.dirname(head)).resolve()
 
 
-ALWAYS_DENY = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/id_rsa*)",
-               "Read(**/id_ed25519*)", "Read(**/.git-credentials)", "Read(**/.netrc)", "Read(**/credentials*.json)",
-               "Read(**/.credentials.json)", "Read(~/.claude/.credentials.json)"]
+ALWAYS_DENY = ["Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.pem)", "Read(//**/*.key)", "Read(//**/id_rsa*)",
+               "Read(//**/id_ed25519*)", "Read(//**/.git-credentials)", "Read(//**/.netrc)",
+               "Read(//**/credentials*.json)", "Read(//**/.credentials.json)", "Read(~/.claude/.credentials.json)"]
 
 
+# OpenShiv's own control files in $SHIV_HOME: policy, tool lists, audit logs, the monitor token and the
+# publish copy's identity and hooks. Shell commands may write the rest of $SHIV_HOME (runs, worktrees,
+# databases), never these.
+CONTROL_FILES = ["*.json", "*.txt", "*.log", "monitor.token", "knowledge/applied.json", "publish/config.json",
+                 "publish/*.git/hooks", "publish/*.git/config"]
 RECEIPT_HOOK = Path(__file__).resolve().parents[1] / "scripts" / "write_receipt.py"
 READ_GUARD = Path(__file__).resolve().parents[1] / "scripts" / "read_guard.py"
 
@@ -87,53 +99,106 @@ def _edit(rule):
     return rule if rule.startswith(("Edit(", "Read(")) else "Edit(%s)" % rule
 
 
+def _sandbox_path(rule):
+    """A file rule's path in the sandbox's syntax: // is the root there too, but a bare path means
+    the project folder in both."""
+    path = rule[rule.index("(") + 1:-1] if rule.endswith(")") else rule
+    return path[1:] if path.startswith("//") else path
+
+
 def access():
-    """{"additionalDirectories", "allow", "ask", "deny", "hooks"} from the config's "roots", "deny"
-    and "writes"."""
+    """{"additionalDirectories", "allow", "ask", "deny", "hooks", "sandbox"} from the config's "roots",
+    "deny" and "writes". Roots become Read allow rules, not working folders: a working folder would let
+    acceptEdits and shell commands write anywhere in it."""
     try:  # an unreadable config must never become "no denials"
         cfg = json.loads((SHIV_HOME / "config.json").read_text())
     except (OSError, ValueError) as exc:
         raise KnowledgeError("cannot read %s (%s); nothing changed" % (SHIV_HOME / "config.json", exc))
     if not isinstance(cfg, dict):
         raise KnowledgeError("%s is not a JSON object; nothing changed" % (SHIV_HOME / "config.json"))
+    strings = lambda v: isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)  # noqa: E731
+    writes = cfg.get("writes", {})
+    bad = [k for k in ("roots", "deny") if k in cfg and not strings(cfg[k])]
+    if not isinstance(writes, dict) or set(writes) - {"allow", "ask", "deny", "receipts"}:
+        bad.append("writes")
+    else:
+        bad += ["writes.%s" % k for k, v in writes.items() if not strings(v)]
+    if bad:
+        raise KnowledgeError("config fields must be lists of non-empty strings: %s; nothing changed" % ", ".join(bad))
     roots = []
     for r in cfg.get("roots") or []:
         path = Path(os.path.expanduser(r)).resolve()
         if path.is_dir():
             roots.append(path)
     kept = sorted({r for r in roots if not any(o != r and o in r.parents for o in roots)})
-    writes = cfg.get("writes") or {}
     deny = []
     for rule in (ALWAYS_DENY + ["Read(%s)" % d if not d.startswith("Read(") else d for d in cfg.get("deny") or []]
                  + [_edit(d) for d in writes.get("deny") or []]):
         if rule not in deny:
             deny.append(rule)
     hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [{
-        "type": "command", "command": "/usr/bin/python3", "args": ["-I", str(READ_GUARD)], "timeout": 10}]}]}
+        "type": "command", "command": "/usr/bin/python3", "args": ["-I", str(READ_GUARD)], "timeout": 10,
+        "onFailure": "block"}]}]}
     if writes.get("receipts"):
-        for event, phase in (("PreToolUse", "pre"), ("PostToolUse", "post")):
-            hooks.setdefault(event, []).append({"matcher": "Edit|Write|MultiEdit", "hooks": [{
-                "type": "command", "command": "/usr/bin/python3", "args": ["-I", str(RECEIPT_HOOK), phase],
-                "timeout": 10}]})
-    return {"additionalDirectories": [str(r) for r in kept], "deny": deny,
-            "allow": [_edit(a) for a in writes.get("allow") or []], "ask": [_edit(a) for a in writes.get("ask") or []],
-            "hooks": hooks}
+        for event, phase in (("PreToolUse", "pre"), ("PostToolUse", "post"), ("PostToolUseFailure", "failed")):
+            hook = {"type": "command", "command": "/usr/bin/python3", "args": ["-I", str(RECEIPT_HOOK), phase],
+                    "timeout": 10}
+            if phase == "pre":
+                hook["onFailure"] = "block"
+            hooks.setdefault(event, []).append({"matcher": "Edit|Write|MultiEdit", "hooks": [hook]})
+    ask = [_edit(a) for a in writes.get("ask") or []]
+    # Shell commands run in Claude Code's sandbox, which applies the Read deny and Edit allow/deny rules
+    # above to them; ask paths are closed to the shell (the Edit tool asks), and leaving the sandbox asks.
+    # A pattern for any folder (**/AGENTS.md) stays with the Edit tool: closed to the shell it would also
+    # stop git in agent worktrees.
+    sandbox = {"enabled": True, "failIfUnavailable": True, "filesystem": {
+        "denyWrite": [_sandbox_path(a) for a in ask if not _sandbox_path(a).lstrip("/").startswith("**")]}}
+    # The sandbox ignores write grants from a project's settings, so $SHIV_HOME is opened in the user
+    # settings; with the sandbox off (every other project today) the entries do nothing.
+    user = {"allowWrite": [str(SHIV_HOME)], "denyWrite": [str(SHIV_HOME / c) for c in CONTROL_FILES]}
+    return {"additionalDirectories": [], "deny": deny,
+            "allow": ["Read(/%s/**)" % r for r in kept] + [_edit(a) for a in writes.get("allow") or []],
+            "ask": ask + ["Bash(dangerouslyDisableSandbox:true)"], "hooks": hooks, "sandbox": sandbox,
+            "user_sandbox_filesystem": user}
 
 
 APPLIED = SHIV_HOME / "knowledge" / "applied.json"
+LEDGER_VERSION = 2  # entries an apply added, keyed by the settings file's real path
 
 
-def apply_access(settings):
-    """Merge access() into a Claude Code settings file. Only entries this command added are recorded
-    (in $SHIV_HOME/knowledge/applied.json, keyed by the settings file's real path), so a later apply
-    removes exactly those and never an entry that was there before."""
+def _read_settings(path):
+    path = Path(os.path.realpath(os.path.expanduser(str(path))))
+    try:
+        data = json.loads(path.read_text()) if path.exists() else {}
+    except (OSError, ValueError) as exc:
+        raise KnowledgeError("cannot read %s (%s); nothing changed" % (path, exc))
+    if not isinstance(data, dict):
+        raise KnowledgeError("%s is not a JSON object; nothing changed" % path)
+    return path, data
+
+
+def _write_settings(path, data):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
+def apply_access(settings, user=None):
+    """Merge access() into a Claude Code settings file, and with user, the shell's write access to
+    $SHIV_HOME into the user settings. Only entries this command added are recorded (in
+    $SHIV_HOME/knowledge/applied.json, keyed by each file's real path), so a later apply removes exactly
+    those and never an entry that was there before."""
     want = access()  # raises before anything is written if the config cannot be read
-    settings = Path(os.path.realpath(os.path.expanduser(str(settings))))
-    data = json.loads(settings.read_text()) if settings.exists() else {}
+    settings, data = _read_settings(settings)
     try:
         record = json.loads(APPLIED.read_text())
-    except (OSError, ValueError):
-        record = {}
+    except FileNotFoundError:
+        record = {"version": LEDGER_VERSION}
+    except (OSError, ValueError) as exc:
+        raise KnowledgeError("cannot read %s (%s); nothing changed" % (APPLIED, exc))
+    if record.get("version") != LEDGER_VERSION:  # an older ledger may claim entries it did not add
+        raise KnowledgeError("%s is from an older version; check which entries it added, then remove it "
+                             "or set \"version\": %d; nothing changed" % (APPLIED, LEDGER_VERSION))
     before = record.get(str(settings), {})
     added = {}
     perms = data.setdefault("permissions", {})
@@ -158,14 +223,30 @@ def apply_access(settings):
             hooks.pop(event)  # only an event list that held nothing but our entries goes
     if not hooks:
         data.pop("hooks")
-    tmp = settings.with_name(settings.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    os.replace(tmp, settings)
+    if data.get("sandbox", before.get("sandbox")) != before.get("sandbox"):
+        raise KnowledgeError("%s has sandbox settings this command did not write; merge them by hand; "
+                             "nothing changed" % settings)
+    data["sandbox"] = added["sandbox"] = want["sandbox"]
+    if user:
+        user, udata = _read_settings(user)
+        if user == settings:
+            raise KnowledgeError("--user must name another settings file; nothing changed")
+        uadded = {}
+        fs = udata.setdefault("sandbox", {}).setdefault("filesystem", {})
+        for key, entries in want["user_sandbox_filesystem"].items():
+            ours = record.get(str(user), {}).get(key, [])
+            kept = [x for x in fs.get(key, []) if x not in ours]
+            uadded[key] = [x for x in entries if x not in kept]
+            fs[key] = kept + uadded[key]
+    _write_settings(settings, data)
     record[str(settings)] = added
+    if user:
+        _write_settings(user, udata)
+        record[str(user)] = uadded
     APPLIED.parent.mkdir(parents=True, exist_ok=True)
-    APPLIED.write_text(json.dumps(record, indent=1) + "\n")
-    return {"settings": str(settings), "folders": len(want["additionalDirectories"]), "allow": len(want["allow"]),
-            "ask": len(want["ask"]), "deny": len(want["deny"]), "receipt_hooks": "PostToolUse" in want["hooks"]}
+    _write_settings(APPLIED, record)
+    return {"settings": str(settings), "user": str(user) if user else None, "allow": len(want["allow"]), "ask": len(want["ask"]),
+            "deny": len(want["deny"]), "receipt_hooks": "PostToolUse" in want["hooks"], "sandbox": True}
 
 
 def _inside(path, roots):
@@ -296,6 +377,7 @@ def main(argv=None):
     ap.add_argument("cmd", choices=["build", "check", "brief", "access"])
     ap.add_argument("--linked", action="store_true", help="brief: include files reached through links")
     ap.add_argument("--apply", metavar="SETTINGS", help="access: merge into this Claude Code settings file")
+    ap.add_argument("--user", metavar="USER_SETTINGS", help="access --apply: also open $SHIV_HOME to the shell here")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "build":
@@ -303,7 +385,7 @@ def main(argv=None):
         elif a.cmd == "check":
             out = check()
         elif a.cmd == "access":
-            out = apply_access(a.apply) if a.apply else access()
+            out = apply_access(a.apply, a.user) if a.apply else access()
         else:
             text, used = brief(linked=a.linked)
             print(text)
