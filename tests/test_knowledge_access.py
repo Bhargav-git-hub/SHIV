@@ -87,8 +87,8 @@ class Access(unittest.TestCase):
                                                         "Edit(~/notes/**)"])
         self.assertEqual(data["permissions"]["ask"], ["Edit(~/.claude/skills/**)", "Edit(//**/AGENTS.md)",
                                                       "Bash(dangerouslyDisableSandbox:true)"])
-        self.assertEqual(data["sandbox"]["filesystem"]["denyWrite"][0], "~/.claude/skills/**")
-        self.assertNotIn("/**/AGENTS.md", data["sandbox"]["filesystem"]["denyWrite"])
+        self.assertEqual(data["sandbox"]["filesystem"]["denyWrite"], ["~/.claude/skills/**", "/**/AGENTS.md"])
+        self.assertEqual(data["hooks"]["PreToolUse"][2]["matcher"], "Edit|Write|MultiEdit|NotebookEdit")
         self.assertIn("Edit(~/.codex/auth.json)", data["permissions"]["deny"])
         pre = data["hooks"]["PreToolUse"]
         self.assertEqual(pre[0], hook_mine)
@@ -144,11 +144,14 @@ class Access(unittest.TestCase):
         settings = b / "settings.local.json"
         settings.write_text("{}")
         for cfg in ({"roots": [str(b / "docs")], "deny": "abc"}, {"roots": str(b / "docs")},
-                    {"writes": {"allow": "~/x"}}, {"writes": {"alow": []}}, {"writes": []}, {"deny": [""]}):
+                    {"writes": {"allow": "~/x"}}, {"writes": {"alow": []}}, {"writes": []}, {"deny": [""]},
+                    {"deny": ["Read("]}, {"deny": ["Read(~/a) Read(~/b)"]}, {"writes": {"ask": ["Bash(rm *)"]}},
+                    {"deny": ["~/a\n~/b"]}):
             (self.home / "config.json").write_text(json.dumps(cfg))
             with self.assertRaises(knowledge.KnowledgeError, msg=cfg):
                 knowledge.apply_access(settings)
-        self.config([str(b / "docs")])
+        self.config([str(b / "docs")], ["Read(~/.codex/sessions/**)", "~/plain path/x"])
+        self.assertIn("Read(~/plain path/x)", knowledge.access()["deny"])
         knowledge.APPLIED.parent.mkdir(parents=True)
         knowledge.APPLIED.write_text(json.dumps({str(settings.resolve()): {"deny": ["Read(/theirs)"]}}))
         with self.assertRaises(knowledge.KnowledgeError):
@@ -183,13 +186,13 @@ class ReadGuard(unittest.TestCase):
 class WriteReceipt(unittest.TestCase):
     HOOK = Path(__file__).resolve().parents[1] / "scripts" / "write_receipt.py"
 
-    def hook(self, home, phase, path, call="t1"):
+    def hook(self, home, phase, path, call="t1", tool="Write", key="file_path"):
         import os
         import subprocess
         return subprocess.run(["/usr/bin/python3", "-I", str(self.HOOK), phase], capture_output=True, text=True,
                               env=dict(os.environ, SHIV_HOME=home),
-                              input=json.dumps({"tool_name": "Write", "tool_use_id": call,
-                                                "tool_input": {"file_path": str(path)}}))
+                              input=json.dumps({"tool_name": tool, "tool_use_id": call,
+                                                "tool_input": {key: str(path)}}))
 
     def test_pending_then_done_with_the_call_id_for_matching_paths_only(self):
         import hashlib
@@ -202,10 +205,12 @@ class WriteReceipt(unittest.TestCase):
             self.assertEqual(self.hook(home, "post", target).returncode, 0)
             self.assertEqual(self.hook(home, "pre", Path(home, "elsewhere.md")).returncode, 0)
             self.assertEqual(self.hook(home, "failed", target, "t2").returncode, 0)
+            self.assertEqual(self.hook(home, "pre", target, "t3", "NotebookEdit", "notebook_path").returncode, 0)
             lines = [json.loads(l) for l in Path(home, "writes.log").read_text().splitlines()]
         self.assertEqual([(l["phase"], l["id"], l.get("before"), l.get("after")) for l in lines],
                          [("pending", "t1", "absent", None), ("done", "t1", None, hashlib.sha256(b"new\n").hexdigest()),
-                          ("failed", "t2", None, hashlib.sha256(b"new\n").hexdigest())])
+                          ("failed", "t2", None, hashlib.sha256(b"new\n").hexdigest()),
+                          ("pending", "t3", hashlib.sha256(b"new\n").hexdigest(), None)])
 
     def test_a_receipt_that_cannot_be_written_blocks_the_write(self):
         with tempfile.TemporaryDirectory() as home:
@@ -217,6 +222,8 @@ class WriteReceipt(unittest.TestCase):
             self.assertEqual(post.returncode, 1)
             Path(home, "config.json").write_text("{ not json")
             self.assertEqual(self.hook(home, "pre", target).returncode, 2)
+            Path(home, "config.json").write_text(json.dumps({"writes": {"receipts": str(target)}}))
+            self.assertEqual(self.hook(home, "pre", target).returncode, 2)  # a string, not a list
 
 
 if __name__ == "__main__":

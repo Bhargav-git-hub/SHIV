@@ -72,8 +72,9 @@
   `$SHIV_HOME/config.json`, applied with `python3 -m shiv.knowledge access --apply
   ~/SHIV/.claude/settings.local.json --user ~/.claude/settings.json`. It adds the read guard and
   write receipts (hooks) and turns on Claude Code's shell sandbox, which enforces the read denials
-  and write limits for shell commands. The sandbox ignores write grants in project settings, so
-  `$SHIV_HOME` is opened in the user settings. Never put a company path or name in the repo.
+  and write limits for sandboxed commands (not for hooks, MCP servers or commands the owner lets
+  leave the sandbox). With Claude Code 2.1.325 the sandbox ignored write grants in project settings,
+  so `$SHIV_HOME` is opened in the user settings. Never put a company path or name in the repo.
 - Two copies: this repo (this Mac, work history) and the publish copy (`$SHIV_HOME/publish/SHIV.git`,
   a bare clone of the owner's personal GitHub repo, personal identity, on top of his LICENSE commit;
   approved target and identity in `$SHIV_HOME/publish/config.json`). The post-commit hook runs

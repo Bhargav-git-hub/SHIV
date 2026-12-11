@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Write receipts for OpenShiv sessions: a PreToolUse and PostToolUse hook on Edit and Write.
+"""Write receipts for OpenShiv sessions: PreToolUse, PostToolUse and PostToolUseFailure hooks on the
+file tools (Edit, Write, MultiEdit, NotebookEdit). Shell commands leave no receipt.
 
 For a file that matches one of the "receipts" patterns in $SHIV_HOME/config.json ("writes"), the
-pre hook appends {"phase": "pending", "path", "before"} and the post hook {"phase": "done", "path",
-"after"} ({"phase": "failed"} when the tool call failed) to $SHIV_HOME/writes.log, with sha256 of the
-file before and after ("absent" if it did not exist), all carrying the tool call's id, so a pending
-line with no later line of the same id marks a write whose outcome was never recorded. If the config or the log cannot be used, the pre hook blocks the write
-(exit 2, reason on stderr): a receipt that cannot be written must not become a silent write. The post
-hook cannot block; it reports the problem on stderr.
+pre hook appends {"phase": "pending", "before"} to $SHIV_HOME/writes.log, then the post hook
+{"phase": "done", "after"} or, when the tool call failed, {"phase": "failed", "after"}: sha256 of the
+file ("absent" if it does not exist), with the path and the tool call's id. A pending line with no
+later line of the same id means the call was refused or never finished; compare the file with
+"before" to tell. If the config or the log cannot be used, the pre hook blocks the write (exit 2,
+reason on stderr): a receipt that cannot be written must not become a silent write. The post hooks
+cannot block; they report the problem on stderr.
 
   python3 -I scripts/write_receipt.py pre|post|failed      (reads the hook input on stdin)
 """
@@ -25,7 +27,10 @@ PHASES = {"pre": "pending", "post": "done", "failed": "failed"}
 
 def patterns():
     cfg = json.loads((HOME / "config.json").read_text())  # an unreadable config is an error, not "no receipts"
-    return [os.path.expanduser(p) for p in (cfg.get("writes") or {}).get("receipts", [])]
+    found = (cfg.get("writes") or {}).get("receipts", [])
+    if not isinstance(found, list) or not all(isinstance(p, str) and p.strip() for p in found):
+        raise ValueError("writes.receipts in config.json must be a list of paths")
+    return [os.path.expanduser(p) for p in found]
 
 
 def digest(path):
@@ -41,9 +46,10 @@ def main(argv):
     phase = argv[1] if len(argv) > 1 else ""
     try:
         event = json.load(sys.stdin)
-        path = os.path.abspath(os.path.expanduser(str((event.get("tool_input") or {}).get("file_path") or "")))
-        if phase not in PHASES or not (event.get("tool_input") or {}).get("file_path"):
+        given = (event.get("tool_input") or {}).get("file_path") or (event.get("tool_input") or {}).get("notebook_path")
+        if phase not in PHASES or not given:
             return 0
+        path = os.path.abspath(os.path.expanduser(str(given)))
         if not any(fnmatch.fnmatch(path, p) for p in patterns()):
             return 0
         entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "phase": PHASES[phase],

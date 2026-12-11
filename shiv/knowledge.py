@@ -22,19 +22,19 @@ Read access: "roots" (folders an OpenShiv session and its agents may read and se
 (paths no tool may read: credentials, session transcripts, caches) in the same config. Both stay on
 this machine. A root inside another root is dropped. Roots become Read allow rules, not working
 folders, so edits in them follow the write rules. Deny rules use Claude Code's path syntax (~/ for
-the home folder, // for the filesystem root, ** for any depth). The file tools enforce them, and so
-does Claude Code's shell sandbox, which the apply turns on: a shell command that reaches a denied
-path gets "Operation not permitted", however it builds the path. Leaving the sandbox always asks the
-owner; scripts/read_guard.py also asks before any command whose text names a denied path, the only
-check for a command run outside the sandbox.
+the home folder, // for the filesystem root, ** for any depth). Claude's file tools enforce them, and
+so does Claude Code's shell sandbox, which the apply turns on: a sandboxed command that reaches a
+denied path gets "Operation not permitted", however it builds the path. Not covered: hooks, local MCP
+servers, and commands the owner lets leave the sandbox (an explicit ask rule, asked in every
+permission mode); for those commands scripts/read_guard.py checks the command text only.
 
 Write access: "writes" {"allow": paths the Edit and Write tools write without asking, "ask": paths
 that always ask (in any permission mode: instructions, skills, settings), "deny": paths never
 written, "receipts": paths whose every write is logged by scripts/write_receipt.py in
 $SHIV_HOME/writes.log}. Claude Code applies deny, then ask, then allow. Shell commands may write the
 session folder, the temp folder and $SHIV_HOME except its control files (CONTROL_FILES), never an
-"ask" path. The sandbox ignores write grants from a project's settings, so --user opens $SHIV_HOME in
-the user settings.
+"ask" path. The sandbox of Claude Code 2.1.325 ignored write grants from a project's settings, so
+--user opens $SHIV_HOME in the user settings.
 """
 from __future__ import annotations
 
@@ -116,7 +116,9 @@ def access():
         raise KnowledgeError("cannot read %s (%s); nothing changed" % (SHIV_HOME / "config.json", exc))
     if not isinstance(cfg, dict):
         raise KnowledgeError("%s is not a JSON object; nothing changed" % (SHIV_HOME / "config.json"))
-    strings = lambda v: isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)  # noqa: E731
+    def strings(v):  # plain paths, or one complete Read(...)/Edit(...) rule
+        return isinstance(v, list) and all(isinstance(x, str) and x.strip() and "\n" not in x and (
+            not re.search(r"[()]", x) or re.fullmatch(r"(Read|Edit)\([^()\s][^()]*\)", x)) for x in v)
     writes = cfg.get("writes", {})
     bad = [k for k in ("roots", "deny") if k in cfg and not strings(cfg[k])]
     if not isinstance(writes, dict) or set(writes) - {"allow", "ask", "deny", "receipts"}:
@@ -145,14 +147,13 @@ def access():
                     "timeout": 10}
             if phase == "pre":
                 hook["onFailure"] = "block"
-            hooks.setdefault(event, []).append({"matcher": "Edit|Write|MultiEdit", "hooks": [hook]})
+            hooks.setdefault(event, []).append({"matcher": "Edit|Write|MultiEdit|NotebookEdit", "hooks": [hook]})
     ask = [_edit(a) for a in writes.get("ask") or []]
     # Shell commands run in Claude Code's sandbox, which applies the Read deny and Edit allow/deny rules
     # above to them; ask paths are closed to the shell (the Edit tool asks), and leaving the sandbox asks.
-    # A pattern for any folder (**/AGENTS.md) stays with the Edit tool: closed to the shell it would also
-    # stop git in agent worktrees.
-    sandbox = {"enabled": True, "failIfUnavailable": True, "filesystem": {
-        "denyWrite": [_sandbox_path(a) for a in ask if not _sandbox_path(a).lstrip("/").startswith("**")]}}
+    # Every ask path is closed to the shell too, so a git command that would rewrite one (AGENTS.md in an
+    # agent worktree) has to leave the sandbox, which asks the owner.
+    sandbox = {"enabled": True, "failIfUnavailable": True, "filesystem": {"denyWrite": [_sandbox_path(a) for a in ask]}}
     # The sandbox ignores write grants from a project's settings, so $SHIV_HOME is opened in the user
     # settings; with the sandbox off (every other project today) the entries do nothing.
     user = {"allowWrite": [str(SHIV_HOME)], "denyWrite": [str(SHIV_HOME / c) for c in CONTROL_FILES]}
@@ -197,8 +198,9 @@ def apply_access(settings, user=None):
     except (OSError, ValueError) as exc:
         raise KnowledgeError("cannot read %s (%s); nothing changed" % (APPLIED, exc))
     if record.get("version") != LEDGER_VERSION:  # an older ledger may claim entries it did not add
-        raise KnowledgeError("%s is from an older version; check which entries it added, then remove it "
-                             "or set \"version\": %d; nothing changed" % (APPLIED, LEDGER_VERSION))
+        raise KnowledgeError("%s is from an older version and may claim entries an apply did not add; "
+                             "nothing changed. See 'If the apply refuses an older ledger' in docs/SETUP.md"
+                             % APPLIED)
     before = record.get(str(settings), {})
     added = {}
     perms = data.setdefault("permissions", {})
