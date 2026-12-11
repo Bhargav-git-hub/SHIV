@@ -104,11 +104,19 @@ agents must read on this machine:
   runs it at session start.
 - `brief`: the reading list, policies first.
 
-Read access: `"roots"` (folders an OpenShiv session and its agents may read and search) and `"deny"`
-(paths never read: credentials, transcripts, caches) in the same config. `python3 -m shiv.knowledge
-access --apply ~/SHIV/.claude/settings.local.json` writes them as Claude Code permissions for
-sessions started in the repo (it replaces only what an earlier apply added). The file tools honour
-them; shell commands are not covered.
+Access for OpenShiv sessions, all in the same machine-local config:
+- `"roots"`: folders the session and its agents may read and search.
+- `"deny"`: paths the file tools refuse (credentials, transcripts, caches). For shell commands,
+  `scripts/read_guard.py` asks before any command whose text names a denied path; a command that
+  builds the path another way is not caught.
+- `"writes"`: `"allow"` (written without asking), `"ask"` (always asks, in any permission mode:
+  instructions, skills, settings), `"deny"` (never written) and `"receipts"` (each write logged by
+  `scripts/write_receipt.py` as pending, then done, with sha256 before and after, in
+  `$SHIV_HOME/writes.log`).
+
+`python3 -m shiv.knowledge access --apply ~/SHIV/.claude/settings.local.json` writes all of it as
+Claude Code permissions and hooks for sessions started in the repo. It replaces only entries an
+earlier apply added, and an unreadable config stops it with nothing written.
 
 Every task packet carries the reading list, and the run records which file versions the task saw.
 A missing required source stops the packet. Links are followed one level, inside a source's root.

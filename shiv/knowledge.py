@@ -17,9 +17,17 @@ root: its "root" folder if given, else the folder of a wildcard glob, else the n
 Knowledge goes only to engines cleared for company data (shiv.engines).
 
 Read access: "roots" (folders an OpenShiv session and its agents may read and search) and "deny"
-(paths never read: credentials, session transcripts, caches) in the same config. Both stay on this
-machine. A root inside another root is dropped. Deny rules use Claude Code's path syntax (~/ for the
-home folder, ** for any depth). The file tools honour them; a shell command is not covered by them.
+(paths the file tools refuse: credentials, session transcripts, caches) in the same config. Both stay
+on this machine. A root inside another root is dropped. Deny rules use Claude Code's path syntax (~/
+for the home folder, ** for any depth). The file tools enforce them; for shell commands,
+scripts/read_guard.py asks the owner before any command that names a denied path (a check of the
+command text, like the walls' shell gate, so a command that builds the path another way is not
+caught).
+
+Write access: "writes" {"allow": paths written without asking, "ask": paths that always ask (in any
+permission mode: instructions, skills, settings), "deny": paths never written, "receipts": paths whose
+every write is logged by scripts/write_receipt.py as pending then done in $SHIV_HOME/writes.log}.
+Claude Code applies deny, then ask, then allow.
 """
 from __future__ import annotations
 
@@ -67,58 +75,97 @@ def _root(src):
 
 
 ALWAYS_DENY = ["Read(**/.env)", "Read(**/.env.*)", "Read(**/*.pem)", "Read(**/*.key)", "Read(**/id_rsa*)",
-               "Read(**/id_ed25519*)", "Read(**/.git-credentials)", "Read(**/.netrc)", "Read(**/credentials*.json)"]
+               "Read(**/id_ed25519*)", "Read(**/.git-credentials)", "Read(**/.netrc)", "Read(**/credentials*.json)",
+               "Read(**/.credentials.json)", "Read(~/.claude/.credentials.json)"]
+
+
+RECEIPT_HOOK = Path(__file__).resolve().parents[1] / "scripts" / "write_receipt.py"
+READ_GUARD = Path(__file__).resolve().parents[1] / "scripts" / "read_guard.py"
+
+
+def _edit(rule):
+    return rule if rule.startswith(("Edit(", "Read(")) else "Edit(%s)" % rule
 
 
 def access():
-    """{"additionalDirectories": [...], "deny": [...]} from the config's "roots" and "deny"."""
-    try:
+    """{"additionalDirectories", "allow", "ask", "deny", "hooks"} from the config's "roots", "deny"
+    and "writes"."""
+    try:  # an unreadable config must never become "no denials"
         cfg = json.loads((SHIV_HOME / "config.json").read_text())
-    except (OSError, ValueError):
-        cfg = {}
+    except (OSError, ValueError) as exc:
+        raise KnowledgeError("cannot read %s (%s); nothing changed" % (SHIV_HOME / "config.json", exc))
+    if not isinstance(cfg, dict):
+        raise KnowledgeError("%s is not a JSON object; nothing changed" % (SHIV_HOME / "config.json"))
     roots = []
     for r in cfg.get("roots") or []:
         path = Path(os.path.expanduser(r)).resolve()
         if path.is_dir():
             roots.append(path)
     kept = sorted({r for r in roots if not any(o != r and o in r.parents for o in roots)})
+    writes = cfg.get("writes") or {}
     deny = []
-    for rule in ALWAYS_DENY + ["Read(%s)" % d if not d.startswith("Read(") else d for d in cfg.get("deny") or []]:
+    for rule in (ALWAYS_DENY + ["Read(%s)" % d if not d.startswith("Read(") else d for d in cfg.get("deny") or []]
+                 + [_edit(d) for d in writes.get("deny") or []]):
         if rule not in deny:
             deny.append(rule)
-    return {"additionalDirectories": [str(r) for r in kept], "deny": deny}
+    hooks = {"PreToolUse": [{"matcher": "Bash", "hooks": [{
+        "type": "command", "command": "/usr/bin/python3", "args": ["-I", str(READ_GUARD)], "timeout": 10}]}]}
+    if writes.get("receipts"):
+        for event, phase in (("PreToolUse", "pre"), ("PostToolUse", "post")):
+            hooks.setdefault(event, []).append({"matcher": "Edit|Write|MultiEdit", "hooks": [{
+                "type": "command", "command": "/usr/bin/python3", "args": ["-I", str(RECEIPT_HOOK), phase],
+                "timeout": 10}]})
+    return {"additionalDirectories": [str(r) for r in kept], "deny": deny,
+            "allow": [_edit(a) for a in writes.get("allow") or []], "ask": [_edit(a) for a in writes.get("ask") or []],
+            "hooks": hooks}
 
 
 APPLIED = SHIV_HOME / "knowledge" / "applied.json"
 
 
 def apply_access(settings):
-    """Merge access() into a Claude Code settings file, replacing only what an earlier apply added
-    (recorded in $SHIV_HOME/knowledge/applied.json) and keeping everything else."""
-    settings = Path(settings).expanduser()
+    """Merge access() into a Claude Code settings file. Only entries this command added are recorded
+    (in $SHIV_HOME/knowledge/applied.json, keyed by the settings file's real path), so a later apply
+    removes exactly those and never an entry that was there before."""
+    want = access()  # raises before anything is written if the config cannot be read
+    settings = Path(os.path.realpath(os.path.expanduser(str(settings))))
     data = json.loads(settings.read_text()) if settings.exists() else {}
-    try:
-        before = json.loads(APPLIED.read_text()).get(str(settings), {})
-    except (OSError, ValueError):
-        before = {}
-    want = access()
-    perms = data.setdefault("permissions", {})
-    for key, new in (("additionalDirectories", want["additionalDirectories"]), ("deny", want["deny"])):
-        ours = set(before.get(key, []))
-        kept = [x for x in perms.get(key, []) if x not in ours]
-        perms[key] = kept + [x for x in new if x not in kept]
-    tmp = settings.with_name(settings.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n")
-    os.replace(tmp, settings)
-    record = {}
     try:
         record = json.loads(APPLIED.read_text())
     except (OSError, ValueError):
-        pass
-    record[str(settings)] = want
+        record = {}
+    before = record.get(str(settings), {})
+    added = {}
+    perms = data.setdefault("permissions", {})
+    for key in ("additionalDirectories", "allow", "ask", "deny"):
+        ours = before.get(key, [])
+        kept = [x for x in perms.get(key, []) if x not in ours]
+        added[key] = [x for x in want[key] if x not in kept]
+        perms[key] = kept + added[key]
+        if not perms[key]:
+            perms.pop(key)
+    if not perms:
+        data.pop("permissions")
+    hooks = data.setdefault("hooks", {})
+    added["hooks"] = {}
+    for event in sorted(set(hooks) | set(want["hooks"])):
+        ours = (before.get("hooks") or {}).get(event, [])
+        current = hooks.get(event, [])
+        kept = [e for e in current if e not in ours]
+        added["hooks"][event] = [e for e in want["hooks"].get(event, []) if e not in kept]
+        hooks[event] = kept + added["hooks"][event]
+        if not hooks[event] and current and all(e in ours for e in current):
+            hooks.pop(event)  # only an event list that held nothing but our entries goes
+    if not hooks:
+        data.pop("hooks")
+    tmp = settings.with_name(settings.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, settings)
+    record[str(settings)] = added
     APPLIED.parent.mkdir(parents=True, exist_ok=True)
     APPLIED.write_text(json.dumps(record, indent=1) + "\n")
-    return {"settings": str(settings), "folders": len(want["additionalDirectories"]), "deny_rules": len(want["deny"])}
+    return {"settings": str(settings), "folders": len(want["additionalDirectories"]), "allow": len(want["allow"]),
+            "ask": len(want["ask"]), "deny": len(want["deny"]), "receipt_hooks": "PostToolUse" in want["hooks"]}
 
 
 def _inside(path, roots):
