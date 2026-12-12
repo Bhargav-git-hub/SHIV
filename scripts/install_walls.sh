@@ -299,7 +299,12 @@ if not strings(allow):
 hw = policy.get("hardware_commands") if isinstance(policy, dict) else None
 if not (isinstance(hw, dict) and hw and all(isinstance(k, str) and k and strings(v) for k, v in hw.items())):
     die("tool policy needs hardware_commands: {command: [subcommands]}")
-policy = {"hardware_commands": hw}   # install only the validated field the gate reads
+rc = policy.get("remote_commands", {}) if isinstance(policy, dict) else None
+if not (isinstance(rc, dict) and all(isinstance(k, str) and k and strings(v) and v for k, v in rc.items())):
+    die("tool policy remote_commands, when present, must be {command: [words]}")
+policy = {"hardware_commands": hw}   # install only the validated fields the gate reads
+if rc:
+    policy["remote_commands"] = rc
 if not strings(asked):
     die("ask rules must be a JSON list of rules")
 
@@ -367,7 +372,8 @@ for name, data in src.items():
         changes += 1
         show("\n".join(diff))
 old_allow = set(json.loads(installed("auto_tools.json", b"[]")))
-old_hw = json.loads(installed("tool_policy.json", b"{}")).get("hardware_commands", {})
+old_policy = json.loads(installed("tool_policy.json", b"{}"))
+old_hw, old_rc = old_policy.get("hardware_commands", {}), old_policy.get("remote_commands", {})
 new_ask = set(new_managed["permissions"]["ask"])
 for label, added, removed in (("MCP tools that run without asking", set(allow) - old_allow, old_allow - set(allow)),
                               ("managed ask rules", new_ask - set(cur_ask), set(cur_ask) - new_ask)):
@@ -379,6 +385,9 @@ for label, added, removed in (("MCP tools that run without asking", set(allow) -
 if hw != old_hw:
     changes += 1
     show("bench/hardware commands: installed %s\n                         new       %s" % (json.dumps(old_hw), json.dumps(hw)))
+if rc != old_rc:
+    changes += 1
+    show("remote-state commands:   installed %s\n                         new       %s" % (json.dumps(old_rc), json.dumps(rc)))
 if moving and names(OLD_LIVE, new_managed):
     show("Note: a managed hook OpenShiv did not add still names %s; keep that folder until it is changed." % OLD_LIVE)
 removed_hooks = [e for e in cur_pre if e not in new_managed["hooks"]["PreToolUse"]]

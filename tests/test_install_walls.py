@@ -44,12 +44,12 @@ class InstallWallsDryRun(unittest.TestCase):
         self.assertTrue((base / "OpenShiv" / "install_walls.sh").exists())
 
     # The installer's own Python, unchanged, run against a dry-run root that a test can seed.
-    def run_py(self, root, repo=None, owner_home="/nowhere", allow=("mcp__s__jira_search",)):
+    def run_py(self, root, repo=None, owner_home="/nowhere", allow=("mcp__s__jira_search",), policy=None):
         py = SCRIPT.read_text().split("<<'PYEOF'\n", 1)[1].rsplit("\nPYEOF", 1)[0]
         shiv = Path(self.tmp.name) / "shiv"
         shiv.mkdir(exist_ok=True)
         (shiv / "auto_tools.json").write_text(json.dumps(list(allow)))
-        (shiv / "tool_policy.json").write_text(json.dumps({"hardware_commands": {"benchtool": ["exec"]}}))
+        (shiv / "tool_policy.json").write_text(json.dumps(policy or {"hardware_commands": {"benchtool": ["exec"]}}))
         (shiv / "ask_rules.json").write_text(json.dumps(["Bash(git push *)"]))
         return subprocess.run(["/usr/bin/python3", "-I", "-", "dry", str(repo or SCRIPT.parents[1]), str(shiv),
                                str(root), str(SCRIPT), owner_home], input=py, capture_output=True, text=True)
@@ -155,6 +155,19 @@ class InstallWallsDryRun(unittest.TestCase):
         self.assertNotIn("\u202e", r.stdout)
         import hashlib
         self.assertIn("sha256 %s bash_gate.py" % hashlib.sha256(gate.read_bytes()).hexdigest(), r.stdout)
+
+    def test_remote_commands_are_validated_shown_and_installed(self):
+        root = Path(self.tmp.name) / "root-rc"
+        hw = {"benchtool": ["exec"]}
+        r = self.run_py(root, policy={"hardware_commands": hw, "remote_commands": {"platformcli": ["fire", "rm"]}})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("remote-state commands", r.stdout)
+        wall = json.loads((root / "Library" / "Application Support" / "OpenShiv" / "tool_policy.json").read_text())
+        self.assertEqual(wall, {"hardware_commands": hw, "remote_commands": {"platformcli": ["fire", "rm"]}})
+        for bad in ({"platformcli": "fire"}, {"platformcli": []}, ["platformcli"]):
+            r = self.run_py(Path(self.tmp.name) / "root-bad", policy={"hardware_commands": hw, "remote_commands": bad})
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("remote_commands", r.stderr + r.stdout)
 
     def test_invalid_allowlist_refused(self):
         r = self.run_dry({"mcp__s__teams_send_chat_message": False})

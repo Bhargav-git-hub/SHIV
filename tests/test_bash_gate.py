@@ -14,7 +14,8 @@ from pathlib import Path
 GATE = Path(__file__).resolve().parents[1] / "scripts" / "bash_gate.py"
 _POLICY = tempfile.TemporaryDirectory()
 (Path(_POLICY.name) / "tool_policy.json").write_text(json.dumps(
-    {"hardware_commands": {"benchtool": ["exec", "plan"], "boardctl": ["*"]}}))
+    {"hardware_commands": {"benchtool": ["exec", "plan"], "boardctl": ["*"]},
+     "remote_commands": {"platformcli": ["fire", "rm", "upload"]}}))
 import os
 os.environ["SHIV_HOME"] = _POLICY.name  # module reads the local policy at import
 spec = importlib.util.spec_from_file_location("bash_gate", GATE)
@@ -37,6 +38,7 @@ PASS = [
     "cd <REPO> && git status && git commit -m x", "git restore f.txt", "which codex",
     "codex --version 2>&1", "codex review --help", "tool report --owner codex", "T=/x/codex; ls $T",
     "claude --version", "claude plugin list",
+    "platformcli runs list --limit 5", "platformcli skill search noise", "benchtool --dry-run=list",
 ]
 ASK = [
     "curl -X POST http://127.0.0.1:8765/api/control/act/pause -d '{}'",
@@ -70,6 +72,8 @@ ASK = [
     "claude -p hi", "claude --settings x.json", "claude mcp add foo -- cmd", "claude", "BASH_ENV=x claude -p y",
     "cat > proj/.mcp.json <<'EOF'\n{}\nEOF",
     "cd <REPO> && git restore --source=abc -- scripts", "git -C <REPO> checkout abc -- .",
+    "benchtool --mode=exec --setup a", "benchtool --steps=list,plan", "platformcli runs --json fire a",
+    "platformcli --env dev runs fire a", "platformcli credentials rm jira", "platformcli files --op=upload x",
 ]
 
 
@@ -84,6 +88,29 @@ class BashGate(unittest.TestCase):
     def test_git_rewrite_by_cwd_inside_checkout(self):
         self.assertTrue(gate.check("git restore --source=abc -- scripts", cwd=str(gate.REPO)))
         self.assertFalse(gate.check("git restore --source=abc -- scripts", cwd="/tmp"))
+
+    def test_remote_commands_absent_null_or_malformed(self):
+        for policy, want in (({"hardware_commands": {"benchtool": ["exec"]}}, None),
+                             ({"hardware_commands": {"benchtool": ["exec"]}, "remote_commands": None}, "remote_commands"),
+                             ({"hardware_commands": {"benchtool": ["exec"]}, "remote_commands": {"x": "fire"}}, "remote_commands")):
+            with tempfile.TemporaryDirectory() as home:
+                (Path(home) / "tool_policy.json").write_text(json.dumps(policy))
+                r = subprocess.run([sys.executable, "-I", "-c", "import importlib.util,sys; s=importlib.util.spec_from_file_location('g', sys.argv[1]); "
+                                    "g=importlib.util.module_from_spec(s); s.loader.exec_module(g); print(g.check('ls') or '')", str(GATE)],
+                                   capture_output=True, text=True, env=dict(os.environ, SHIV_HOME=home))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                got = r.stdout.strip()
+                self.assertTrue((want is None and got == "") or (want and want in got), (policy, got))
+        self.assertIn("word 'upload'", gate.check("platformcli skill search upload"))
+        with tempfile.TemporaryDirectory() as home:  # a "*" policy: every invocation, and the reason says so
+            (Path(home) / "tool_policy.json").write_text(json.dumps({"hardware_commands": {"benchtool": ["exec"]},
+                                                                     "remote_commands": {"platformcli": ["*"]}}))
+            r = subprocess.run([sys.executable, "-I", "-c", "import importlib.util,sys; s=importlib.util.spec_from_file_location('g', sys.argv[1]); "
+                                "g=importlib.util.module_from_spec(s); s.loader.exec_module(g); print(g.check('platformcli whoami')); "
+                                "print(g.check(\"platformcli '*'\"))", str(GATE)],
+                               capture_output=True, text=True, env=dict(os.environ, SHIV_HOME=home))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual([("covers every invocation" in ln) for ln in r.stdout.strip().splitlines()], [True, True])
 
     def test_hook_output_and_log_without_command_text(self):
         with tempfile.TemporaryDirectory() as home:

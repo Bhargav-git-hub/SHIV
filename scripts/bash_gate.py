@@ -81,12 +81,17 @@ def segments(cmd):
     return [[t for t in s if t not in ("$", "")] for s in out]
 
 
-def _hardware():
-    """Bench/hardware command names live in the local policy, not in this repo:
-    $SHIV_HOME/tool_policy.json  "hardware_commands": {"<command>": ["<subcommand>", ... or "*"]}."""
+def _policy_lists(key, required):
+    """Command names and their gated words live in the local policy, not in this repo:
+    $SHIV_HOME/tool_policy.json  "hardware_commands" (bench and lab tools, required) and
+    "remote_commands" (tools whose listed words change remote state, optional), each
+    {"<command>": ["<word>", ... or "*"]}. None (fail closed) when present but malformed."""
     try:
-        cmds = json.loads((CONF_HOME / "tool_policy.json").read_text(encoding="utf-8")).get("hardware_commands", {})
-        if not isinstance(cmds, dict) or not cmds or not all(
+        policy = json.loads((CONF_HOME / "tool_policy.json").read_text(encoding="utf-8"))
+        if not required and isinstance(policy, dict) and key not in policy:
+            return {}  # optional and absent; present but null or malformed fails closed below
+        cmds = policy.get(key)
+        if not isinstance(cmds, dict) or (required and not cmds) or not all(
                 isinstance(k, str) and k and isinstance(vs, list) and vs and
                 all(isinstance(v, str) and v for v in vs) for k, vs in cmds.items()):
             return None
@@ -95,10 +100,12 @@ def _hardware():
         return None  # fail closed: check() asks for every command until the policy loads
 
 
-HARDWARE = _hardware()
+HARDWARE = _policy_lists("hardware_commands", True)
+REMOTE_CLI = _policy_lists("remote_commands", False)
 KNOWN = ({"curl", "wget", "git", "glab", "gh", "rsync", "agent-reach",
           "pip", "pip3", "uv", "npm", "pnpm", "yarn", "brew", "gem", "cargo", "twine", "poetry",
-          "claude", "codex", "docker", "eval"} | SHELLS | REMOTE | MESSAGING | set(HARDWARE or {}))
+          "claude", "codex", "docker", "eval"} | SHELLS | REMOTE | MESSAGING | set(HARDWARE or {})
+         | set(REMOTE_CLI or {}))
 
 
 def reason(tokens, depth=0):
@@ -166,9 +173,17 @@ def rule(name, args, depth):
         return "%s reaches another host" % name
     if name == "rsync" and any(re.match(r"^[\w.@-]+:", a) for a in args):
         return "rsync to a remote host"
+    # every argument word counts, wherever it sits, also inside --option=value and a,b lists
+    words = {p for a in low for p in [a] + re.split(r"[=,]", a) if p}
     subs = (HARDWARE or {}).get(name)
-    if subs is not None and ("*" in subs or set(low) & set(subs)):
+    if subs is not None and ("*" in subs or words & set(subs)):
         return "bench/hardware command (%s)" % name
+    verbs = (REMOTE_CLI or {}).get(name)
+    hit = sorted(words & (set(verbs or []) - {"*"}))  # "*" is the every-invocation entry, never a word
+    if verbs is not None and hit:
+        return "%s may change remote state (word %r)" % (name, hit[0])
+    if verbs is not None and "*" in verbs:
+        return "%s: the remote-command policy covers every invocation" % name
     if name == "agent-reach" and args and args[0] in ("login", "add"):
         return "agent-reach %s" % args[0]
     if name in ("pip", "pip3", "uv", "npm", "pnpm", "yarn", "brew", "gem", "cargo", "twine", "poetry") \
@@ -224,7 +239,9 @@ def _in_checkout(cmd, cwd):
 
 def check(cmd, depth=0, cwd=None):
     if HARDWARE is None:
-        return "local hardware policy missing or invalid"
+        return "local hardware policy missing or invalid (hardware_commands)"
+    if REMOTE_CLI is None:
+        return "local tool policy invalid (remote_commands)"
     if any(p in cmd for p in PROTECTED):
         return "touches gate configuration"
     if "/api/control" in cmd:
