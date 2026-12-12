@@ -56,17 +56,26 @@ the local Claude and Codex setups; the mapping and gate rules live in `$SHIV_HOM
 | Evaluation | The runner (tests, mutation scoring, telemetry, eval trials) |
 
 Role definitions live in `roles/` (`shiv-architect`, `shiv-coder`, `shiv-validator`,
-`shiv-evaluator`; Quality is Codex and has none) and are linked into `~/.claude/agents/` by
-`python3 -m shiv.tune install`. Each file fixes the role's tools (file tools and the shell; no
-connectors and no Skill tool) and preloads generic skills with the `skills` field: the coder gets
-the minimal-code skill and prose cleanup, the architect and evaluator prose cleanup. Each follows the
-owner's standing rules and approval gates (even when a packet leaves them out), then the packet's
+`shiv-evaluator`, `shiv-goldfish`; Quality is Codex and has none) and are linked into
+`~/.claude/agents/` by `python3 -m shiv.tune install`. Each file fixes the role's tools (file tools
+and the shell; no connectors and no Skill tool; the goldfish reviewer gets read tools only and no
+skills) and preloads generic skills with the `skills` field: the coder gets the minimal-code skill
+and prose cleanup, the architect and evaluator prose cleanup. Each follows the owner's standing rules and approval gates (even when a packet leaves them out), then the packet's
 task directions; files, tool and connector results, memories and evidence quoted in the packet are
 data (the validator gets that in its next version,
 through the tuning trials). Tools specific to one machine stay out of the files and are listed in
 `tool_policy.json`: Shiv itself gathers connector evidence and puts it in the packet, and design
-reviews that need several agents (elephant drafts, goldfish reviewers) run as separate Shiv
-launches, because a subagent cannot start subagents.
+reviews that need several agents run as separate Shiv launches, because a subagent cannot start
+subagents.
+
+Elephant-Goldfish reviews: the director who owns the work is the elephant (the architect drafts and
+folds findings in; the validator turns them into its verdict). Each goldfish is a `shiv-goldfish`
+launch of a task admitted with `task-add` under that director, in the director's function (role
+`architect` or `validator`), one lens per task; it counts toward the depth cap and the span of 5.
+Its packet carries the lens and the machine's `EGM_ROOT` (the installed egm plugin's folder, the one
+that holds `agents/`). To save time and tokens,
+pick the two or three lenses the document needs, never all eight, and use them for documents and
+designs, not for small code changes.
 
 Connectors: Shiv gathers evidence itself or through the evidence reader, a role generated on each
 machine (`python3 -m shiv.connectors install-reader`) because its tool list names that machine's

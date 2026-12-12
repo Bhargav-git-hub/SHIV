@@ -91,9 +91,10 @@ class RoleFiles(unittest.TestCase):
     """Static check of roles/: the org's roles, their tools and preloaded skills, and the rules each
     file states. (That Claude Code loads them is a live check, not a unit test.)"""
     ROLES = {"shiv-architect": ["unslop"], "shiv-coder": ["ponytail:ponytail", "unslop"],
-             "shiv-evaluator": ["unslop"], "shiv-validator": []}
+             "shiv-evaluator": ["unslop"], "shiv-validator": [], "shiv-goldfish": []}
     TOOLS = {"shiv-architect": "Read, Grep, Glob, Bash, Write, Edit", "shiv-coder": "Read, Grep, Glob, Bash, Edit, Write",
-             "shiv-evaluator": "Read, Grep, Glob, Bash, Write", "shiv-validator": "Read, Grep, Glob, Bash"}
+             "shiv-evaluator": "Read, Grep, Glob, Bash, Write", "shiv-validator": "Read, Grep, Glob, Bash",
+             "shiv-goldfish": "Read, Grep, Glob"}
     # shortcut: shiv-validator/1 predates the untrusted-input rule; its /2 goes through docs/TUNING.md trials
     NO_UNTRUSTED_SECTION_YET = {"shiv-validator/1"}
 
