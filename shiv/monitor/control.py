@@ -224,8 +224,9 @@ class Control:
         from shiv import connectors
         keep = ("service", "server", "read_tools", "other_tools", "headless", "account_match", "age_days",
                 "agent_path", "action_policy", "ready_for_agents")
+        reader = connectors.reader_status()
         conn = {"rows": [{k: r.get(k) for k in keep} for r in connectors.status()],
-                "reader": connectors.reader_status()}
+                "reader": {k: reader.get(k) for k in ("generated_at", "stale")}}
         drafts = [{"run": r["id"], "path": e["data"]["path"]} for r in self.store.runs()
                   for e in self.store.events(r["id"], "live_draft")]
         decisions = []

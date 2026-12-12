@@ -321,6 +321,7 @@ class Connectors(unittest.TestCase):
         from shiv.runner.store import Store
         jira = json.dumps({"status": "healthy", "authenticated": True, "email": SECRET[0], "url": SECRET[1]})
         connectors.probe(run=self.fake_run({"mcp__srv_Jira__jira_health": (False, jira)}))
+        connectors.install_reader()  # once a reader exists its record also lists connectors: not shown here
         store = Store(self.home / "t.db")
         self.addCleanup(store.con.close)
         with mock.patch.object(ctl, "SHIV_HOME", self.home), mock.patch.object(ctl, "RUNS_DIR", self.home / "runs"):

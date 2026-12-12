@@ -197,6 +197,10 @@ Connector names stay on this machine: `$SHIV_HOME/connectors.txt` (server names)
   `~/.claude/projects` do for any session) from `shiv/templates/evidence-reader.md`,
   with Read, Grep, Glob and the read tools of the connectors whose headless check passed. It has no
   write, shell or web tool.
+- Seen once (2026-12-12): a reader spawned at the start of a headless session made no call to a
+  connector it was asked to use; after the parent session loaded one of that connector's tools with
+  tool search, a new reader called it. Use that as a workaround, and check that each connector the
+  reader needs is available before relying on its answer.
 - Agent path: spawn that reader through the Agent tool and have it call each health tool; record the
   result with `python3 -m shiv.connectors agent-check --answer FILE`, where the file gives the run's
   `checked_at`, the `checks` and a `source` ("reported by the reader", or "subagent tool results" when
@@ -207,9 +211,13 @@ Connector names stay on this machine: `$SHIV_HOME/connectors.txt` (server names)
   command that prints JSON], "principal_field": "email", "allow": [Bash rules for read subcommands],
   "ask": [Bash rules for write subcommands], "hosts": [network hosts], "unsandboxed": [patterns]}}`.
   The probe runs each check directly. `--user` adds the allow and ask rules to the user settings, the
-  hosts to `sandbox.network.allowedDomains`, and the patterns to `sandbox.excludedCommands` (Go-based
-  CLIs fail TLS verification inside the macOS sandbox, so they run outside it, still under their
-  permission rules). Write allow rules with the subcommand before any `*`; ask rules may put `*` on
+  hosts to `sandbox.network.allowedDomains`, and the patterns to `sandbox.excludedCommands`. Use them
+  for the reviewed read commands of a CLI that cannot run in the sandbox. Seen on one Mac (2026-12-12):
+  a Go CLI failed TLS verification in the sandbox, and a Python CLI failed while loading its
+  certificate bundle, a `.pem` file the deny list hides. Their read commands then ran outside the
+  sandbox, still under their permission rules. In the same check, the Python CLI's read written as a
+  compound command (`<cli> ... > /dev/null && echo ...`) failed while the plain command worked, so
+  write these reads as plain commands. Write allow rules with the subcommand before any `*`; ask rules may put `*` on
   both sides and win over allow rules. Their agent-path check runs the check command from an OpenShiv
   session's shell (`"source": "session tool results"`).
 - `python3 -m shiv.connectors status`, and the Control view of the monitor (owner sign-in), show per
