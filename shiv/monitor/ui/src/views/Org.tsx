@@ -1,5 +1,5 @@
-// Org chart: OpenShiv's own org only (owner, Shiv as CEO, directors, managers, engineers, and the
-// subagents of Shiv's own sessions that no assignment links to).
+// Org chart: OpenShiv's own org only (owner, Shiv as CEO, directors, managers, engineers). Every member
+// is a task; subagents of Shiv's sessions that no task links to are listed apart, outside the tree.
 // Status, live work and sign-offs come from /api/org; the chart redraws when the server says the
 // data changed, and again when a status is due to change (next_change).
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -13,7 +13,10 @@ type Executor = {
   kind: string; id: string; status: string; reason: string; model?: string; started?: string; ended?: string;
   duration_s?: number; output_tokens?: number; budget_tokens?: number; tokens?: number; tool_calls?: number;
   limit_s?: number; stage?: string; verdict?: string; live?: Live; last_activity?: string | null;
-  session?: string; role?: string | null; description?: string | null; // Shiv session agents only
+};
+type Outside = Executor & {
+  session: string; role: string | null; description: string | null;
+  should_report_to: string | null; should_report_reason: string | null; rule_broken: boolean;
 };
 type Gate = {
   run?: string; stage: string; verdict: string; by_role?: string; by_task?: string; actor_role?: string;
@@ -38,9 +41,9 @@ type OrgData = {
   ceo: {
     name: string; title: string; status: string; reason: string; team_status: string; last_activity: string | null;
     assignments: Assignment[]; runs: Run[]; owner_actions: { run: string; task: string | null; kind: string; ts: string }[];
-    counts: Record<string, number>; sessions: Executor[]; session_agents: Executor[];
+    counts: Record<string, number>; sessions: Executor[];
   };
-  directors: Director[]; agents: Assignment[]; unattributed: Gate[];
+  directors: Director[]; agents: Assignment[]; unattributed: Gate[]; outside_org?: Outside[];
 };
 
 const FUNCTION_NAME: Record<string, string> = {
@@ -60,8 +63,7 @@ const MEANING: [string, string][] = [
 ];
 const W = 248, H = 128, GX = 28, GY = 64;
 
-type Pick = { kind: "owner" } | { kind: "ceo" } | { kind: "director"; id: string } | { kind: "agent"; id: string }
-  | { kind: "session"; id: string };
+type Pick = { kind: "owner" } | { kind: "ceo" } | { kind: "director"; id: string } | { kind: "agent"; id: string };
 type Card = {
   key: string; pick: Pick; cls: string; who: string; what: string; status: string; now: string;
   chips: ReactNode[]; live: boolean;
@@ -104,15 +106,6 @@ function buildTree(d: OrgData): TreeNode {
       children: kids(dir.id, dir.id),
     };
   });
-  const sessionAgents = d.ceo.session_agents.map(e => ({
-    card: {
-      key: "sa:" + e.id, pick: { kind: "session", id: "sa:" + e.id } as Pick, cls: statusClass(e.status),
-      who: e.description || "Session agent", what: "Session agent · " + (e.role || "unknown") + " · session " + e.session,
-      status: e.status, now: e.live && e.status === "working" ? (e.live.open ? "in " : "last: ") + e.live.tool : e.reason,
-      chips: [<Badge key="s" label={e.status} />], live: e.status === "working",
-    },
-    children: [],
-  }));
   const ceo = d.ceo;
   const active = ceo.runs.filter(r => r.state === "active" || r.state === "paused");
   return {
@@ -129,7 +122,7 @@ function buildTree(d: OrgData): TreeNode {
         chips: [<Badge key="s" label={ceo.status} />, ...teamChip(ceo.status, ceo.team_status)],
         live: ["working", "running"].includes(ceo.status),
       },
-      children: [...directors, ...sessionAgents],
+      children: directors,
     }],
   };
 }
@@ -271,6 +264,7 @@ export default function Org() {
     <details className="legend-box"><summary>What the statuses mean</summary>
       <ul className="list-plain small">{MEANING.map(([s, m]) => <li key={s}><Badge label={s} /> {m}</li>)}</ul>
     </details>
+    <OutsideOrg list={data.outside_org ?? []} />
     <div className={"org-wrap" + (pick ? " with-drawer" : "")} style={{ marginTop: 10 }}>
       {mode === "chart"
         ? <div className="chart" role="region" aria-label="Org chart" ref={box}>
@@ -287,6 +281,19 @@ export default function Org() {
   </div>;
 }
 
+// Agents with no task are not members of the org, so they are never tree nodes.
+function OutsideOrg({ list }: { list: Outside[] }) {
+  if (!list.length) return null;
+  return <section className="note" role="region" aria-labelledby="outside-org-title">
+    <h3 id="outside-org-title" style={{ marginTop: 0 }}>Launched outside the org ({list.length})</h3>
+    <p className="small">No task in the run record links these agents, so they are not members of the org.</p>
+    <ul className="list-plain small">{list.map(e => <li key={e.id}>
+      <Badge label={e.rule_broken ? "rule broken" : "no task link yet"} kind={e.rule_broken ? "warning" : undefined} /> <b>{e.description || e.id}</b> · {e.role || "unknown type"} · session <span className="mono">{e.session}</span>
+      {" "}· <Badge label={e.status} /> · {e.should_report_to ? "should have been a task under " + e.should_report_to : "not an org role"}
+    </li>)}</ul>
+  </section>;
+}
+
 function ListTree({ n, pick, onOpen }: { n: TreeNode; pick: Pick | null; onOpen: (p: Pick) => void }) {
   return <ul className="tree"><li>
     <NodeCard card={n.card} current={!!pick && sameCard(pick, n.card.key)} onOpen={onOpen} />
@@ -299,8 +306,7 @@ function Drawer({ data, pick, onPick, onClose }: { data: OrgData; pick: Pick; on
   const head = useRef<HTMLHeadingElement>(null);
   const key = pick.kind === "owner" || pick.kind === "ceo" ? pick.kind : pick.id;
   const byId = Object.fromEntries(data.agents.map(a => [a.id, a]));
-  const sa = pick.kind === "session" ? data.ceo.session_agents.find(e => "sa:" + e.id === pick.id) : undefined;
-  const missing = (pick.kind === "agent" && !byId[pick.id]) || (pick.kind === "session" && !sa);
+  const missing = pick.kind === "agent" && !byId[pick.id];
   // Focus the heading on open, and again when a live update removes what had focus inside.
   useEffect(() => { head.current?.focus(); }, [key, missing]);
   let title = "", body: ReactNode = null;
@@ -324,11 +330,6 @@ function Drawer({ data, pick, onPick, onClose }: { data: OrgData; pick: Pick; on
       <h3>Live Shiv sessions</h3>
       {c.sessions.length ? c.sessions.map(e => <ExecutorCard key={e.id} e={e} now={now} />)
         : <p className="muted small">No Shiv session active in the last {dur(data.session_window_seconds)}.</p>}
-      <h3>Session agents ({c.session_agents.length})</h3>
-      {c.session_agents.length ? <ul className="list-plain small">{c.session_agents.map(e => <li key={e.id}>
-        <button type="button" className="linkish" onClick={() => onPick({ kind: "session", id: "sa:" + e.id })}>{e.description || e.id}</button>
-        {" "}<Badge label={e.status} /> <span className="muted">{e.role} · session {e.session}</span></li>)}</ul>
-        : <p className="muted small">No subagent of a live Shiv session outside the assignments.</p>}
       <h3>Runs in view</h3>
       {c.runs.length ? <ul className="list-plain small">{c.runs.map(r =>
         <li key={r.id}><Badge label={r.state} /> {r.title} · stage <b>{r.stage}</b> <span className="mono muted">{r.id}</span></li>)}</ul>
@@ -359,13 +360,6 @@ function Drawer({ data, pick, onPick, onClose }: { data: OrgData; pick: Pick; on
         {" "}<Badge label={a.status} /> <span className="muted">{a.rank}</span></li>)}</ul>
         : <p className="muted small">Works alone in this view.</p>}
     </>;
-  } else if (pick.kind === "session") {
-    title = sa ? sa.description || "Session agent" : "No longer in this view";
-    body = sa ? <>
-      <Kv rows={[["Agent type", sa.role || "–"], ["Shiv session", <span className="mono">{sa.session}</span>],
-        ["Reports to", "Shiv (CEO); not linked to an assignment"]]} />
-      <ExecutorCard e={sa} now={now} />
-    </> : <p className="small">This session agent is no longer active in a live Shiv session.</p>;
   } else if (byId[pick.id]) {
     const a = byId[pick.id];
     title = a.title;

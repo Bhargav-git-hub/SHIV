@@ -4,11 +4,14 @@ every assignment in Shiv's run record, with status, live work and sign-offs.
 Sources are Shiv's own records: runs, tasks, gates and events, the Claude subagents linked to a
 launch (`Store.agent_links`), and Shiv sessions. A Shiv session is a Claude Code main session whose
 working folder is this checkout: its transcript sits in the projects folder named after the checkout
-(`project_folder`). Its subagents that no launch links to a task are listed under the CEO as session
-agents; they are never attributed to a task. A Shiv session or session agent is listed while it was
-active in the last SESSION_WINDOW_S seconds; a session agent the runtime marks unfinished stays up to
-UNFINISHED_S. Other Claude Code sessions never appear, and neither do session titles. Live work returns
-tool names, times and counts, never tool inputs or message text.
+(`project_folder`). The CEO's own live sessions are listed on the CEO. Every member of the org is a
+task in the run record (docs/ORG.md), so a subagent of a Shiv session that no launch links to a task is
+not part of the org: it is listed apart, in `outside_org`, with the director it should have been a task
+under, and never counts toward any team status or count. A Shiv session or outside-org agent is listed
+while it was active in the last SESSION_WINDOW_S seconds; an agent marked unfinished stays up to
+UNFINISHED_S. For LINK_GRACE_S after it starts, an unlinked agent is "no task link yet", since a
+correct launch is recorded just after the agent starts; after that it is a rule break. Other Claude Code sessions never appear, and neither do session titles. Live work
+returns tool names, times and counts, never tool inputs or message text.
 
 Status says what was observed, and a task's final state always wins:
   working    activity seen less than WORKING_S seconds ago
@@ -39,11 +42,12 @@ from shiv.runner.store import OWNER_ACTOR, Store
 from shiv.telemetry.collect import REPO_ROOT
 
 WORKING_S = 120          # activity this recent counts as working
+LINK_GRACE_S = 120       # time a correct launch needs to record its task link
 STAGE_QUIET_S = 600      # a runner stage without a gate this long after launch is quiet
 CODEX_GRACE_S = 60       # Codex is killed at its limit; allow this before calling it overdue
 TAIL_BYTES = 65536
-SESSION_WINDOW_S = 900   # a Shiv session or session agent active this recently is listed
-UNFINISHED_S = 6 * 3600  # a session agent marked unfinished but quiet this long is taken as abandoned
+SESSION_WINDOW_S = 900   # a Shiv session or outside-org agent active this recently is listed
+UNFINISHED_S = 6 * 3600  # an outside-org agent with no recorded finish, quiet this long, is taken as abandoned
 CHECKOUT = REPO_ROOT     # the OpenShiv checkout; tests point it elsewhere
 FUNCTIONS = (  # (function, role, title) in docs/ORG.md order
     ("architecture", "architect", "Director of Architecture"),
@@ -130,7 +134,7 @@ def _seen(row):
 
 
 def _session_work(rows, skip, now, deadlines):
-    """(Shiv sessions, session agents) listed under the CEO, newest first. skip: agent ids a task links or
+    """(Shiv sessions, agents launched outside the org), newest first. skip: agent ids a task links or
     lists as pending, either as the row id "<session>/<agent id>" or as the bare agent id (a launch recorded
     without its session)."""
     sessions, agents = [], []
@@ -141,14 +145,30 @@ def _session_work(rows, skip, now, deadlines):
             sessions.append(dict(_claude(r, now, deadlines), kind="Shiv session", id=str(r["session"])[:8]))
         elif r["kind"] == "subagent" and r["id"] not in skip \
                 and str(r["id"]).partition("/")[2] not in skip and (recent or r.get("finished") == 0):
-            agents.append(dict(_claude(r, now, deadlines), kind="Shiv session agent",
-                               session=str(r["session"])[:8], role=r.get("role"), description=r.get("description")))
+            e = _claude(r, now, deadlines)
+            if e["status"] == "quiet":
+                e["reason"] = "finish not recorded; " + e["reason"]
+            boss = _director_for(r.get("role"))
+            # A correct launch is recorded just after the agent starts; do not call that a rule break yet.
+            started = _ts(r.get("started"))
+            grace = started is not None and now - started < LINK_GRACE_S
+            if grace:
+                deadlines.append(started + LINK_GRACE_S)
+            agents.append(dict(e, kind="Launched outside the org", session=str(r["session"])[:8], rule_broken=not grace,
+                               role=r.get("role"), description=r.get("description"), should_report_to=boss,
+                               should_report_reason=None if boss else "not an org role"))
         else:
             continue
         if recent:
             deadlines.append(seen + SESSION_WINDOW_S)  # leaves the list then
     order = lambda e: -(e.get("last_activity") or 0)
     return sorted(sessions, key=order), sorted(agents, key=order)
+
+
+def _director_for(agent_type):
+    """The director owning an agent type's function ("shiv-coder" -> Director of Engineering), else None."""
+    role = agent_type[5:] if isinstance(agent_type, str) and agent_type.startswith("shiv-") else None
+    return next((title for _, r, title in FUNCTIONS if r == role), None)
 
 
 def _calls(row):
@@ -160,7 +180,7 @@ def _calls(row):
 
 
 def _claude(row, now, deadlines):
-    """One Claude transcript (a linked subagent, a Shiv session or a session agent) as an executor."""
+    """One Claude transcript (a linked subagent, a Shiv session or an outside-org agent) as an executor."""
     tokens = [row.get(k) for k in ("input_tokens", "output_tokens", "cache_creation_tokens")]
     out = {"kind": "Claude subagent", "id": row["id"], "model": row.get("model"),
            "started": row.get("started"), "ended": row.get("ended"), "duration_s": row.get("duration_s"),
@@ -410,7 +430,7 @@ def _build(store, now, scope):
         fn = _director_of(a, agents)
         a["director"] = "director:" + fn if fn else None
         a["rank"] = "manager" if (a["depth"] or 0) == 2 else "engineer" if (a["depth"] or 0) >= 3 else "assignment"
-    sessions, session_agents = _session_work(_shiv_rows(store.con, now), linked, now, deadlines)
+    sessions, outside = _session_work(_shiv_rows(store.con, now), linked, now, deadlines)
     top = sessions[0] if sessions else None
     ceo_recent = last_ceo_event is not None and now - last_ceo_event < WORKING_S
     if ceo_recent:
@@ -427,24 +447,26 @@ def _build(store, now, scope):
             own = ("quiet", "Shiv session %s last active %s ago" % (top["id"], _ago(now, top["last_activity"])),
                    _iso(top["last_activity"]))
     active_runs = [r for r in runs if r["state"] in ("active", "paused")]
-    team = _team([a["status"] for a in agents + ceo_tasks + session_agents])
+    team = _team([a["status"] for a in agents + ceo_tasks])
     if team == "offline" and active_runs and not (agents or ceo_tasks):
         team = "open work"
     ceo = {"id": "ceo", "name": "Shiv", "title": "CEO", "status": own[0], "reason": own[1], "evidence_at": own[2],
            "team_status": team, "last_activity": _iso(last_ceo_event), "assignments": ceo_tasks,
            "sessions": [dict(e, last_activity=_iso(e["last_activity"])) for e in sessions],
-           "session_agents": [dict(e, last_activity=_iso(e["last_activity"])) for e in session_agents],
            "runs": [{"id": r["id"], "title": r["title"], "state": r["state"], "stage": r["stage"]} for r in runs],
            "owner_actions": owner_actions[-50:], "counts": _counts(agents)}
     future = [d for d in deadlines if d > now]
-    return {"basis": "OpenShiv's own org only: Shiv (CEO), its directors, the assignments in its run record, "
-                     "and Shiv's own Claude Code sessions (working folder: this checkout) with their subagents. "
-                     "Other Claude Code sessions and all session titles are never shown.",
+    return {"basis": "OpenShiv's own org only: Shiv (CEO) with its live Claude Code sessions (working folder: "
+                     "this checkout), its directors and the assignments in its run record. Every member of the org "
+                     "is a task. A subagent of a Shiv session that no task links to is not a member: it is listed "
+                     "apart as launched outside the org. Other Claude Code sessions and all session titles are "
+                     "never shown.",
             "scope": scope, "generated": _iso(now), "working_seconds": WORKING_S,
             "session_window_seconds": SESSION_WINDOW_S,
             # rounded up, so the page never asks before the status has changed
             "next_change": _iso(math.ceil(min(future) * 1000) / 1000, "milliseconds") if future else None,
-            "ceo": ceo, "directors": directors, "agents": agents, "unattributed": unattributed}
+            "ceo": ceo, "directors": directors, "agents": agents, "unattributed": unattributed,
+            "outside_org": [dict(e, last_activity=_iso(e["last_activity"])) for e in outside]}
 
 
 def _own(tasks):

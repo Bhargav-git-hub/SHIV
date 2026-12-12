@@ -62,6 +62,17 @@ every packet (`python3 -m shiv.brief task --run R --task T` prints it with their
 - Codex prompts stay under about 60 KB; split larger ones.
 - Validators always start with a fresh context.
 
+## 6. Time, then tokens
+- Save the owner's time first, then tokens. Take the shortest path to a complete, checked result.
+- The CEO does small work itself. It launches a subagent only for a required gate (docs/ORG.md) or
+  when parallel work clearly saves wall-clock time; one agent per role per change unless the work
+  splits cleanly.
+- Every subagent is a shiv-* role, admitted with `task-add` under the director of its function and
+  linked with `task-state --state launched --agent-id`. No other agent types do Shiv work.
+- Reviews: one round that lists every finding, fixed in one pass. A second round only for a real
+  must-fix; Codex agreement stays within two rounds. Large work (MR reviews, code or architecture
+  design) may take a fuller review.
+
 ## Packet footer
 
 <!-- packet-footer:start -->
@@ -73,7 +84,7 @@ Operating rules (OpenShiv run $run, task $task):
 - Outward or hardware actions (messages, posts, pushes, merge requests, bench runs, logins, installs) need the owner's explicit yes: stop and report the request instead of acting.
 - Timestamps from `date`. The spec and acceptance suite are frozen: read-only.
 - Before finishing, run the unslop skill over every human-readable text you wrote (docs, comments, commit messages, reports); keep every fact unchanged.
-- Budget: $budget_tokens tokens / $budget_seconds s. Keep context lean (grep/head large files). If you near your context limit, write {"status": "partial", "remaining": [...]} to the return file and stop.
+- Save time first, then tokens: shortest path to a complete, checked result; list every finding in one pass. Budget: $budget_tokens tokens / $budget_seconds s. Keep context lean (grep/head large files). If you near your context limit, write {"status": "partial", "remaining": [...]} to the return file and stop.
 - Do not start subagents. If the work needs helpers, list child-task requests (role, title, scope, budget) in your return.
 - Finish by writing your result JSON to the return file and giving the same JSON as your final message.
 <!-- packet-footer:end -->

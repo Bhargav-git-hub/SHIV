@@ -300,10 +300,10 @@ class ShivSessions(OrgBase):
     def main(self, age, folder=None, sid=SID):
         return self.write((folder or self.home) / (sid + ".jsonl"), PLANTED, age)
 
-    def sub(self, aid, age, finished, folder=None, under=""):
+    def sub(self, aid, age, finished, folder=None, under="", kind="shiv-coder"):
         path = self.write((folder or self.home) / SID / "subagents" / under / ("agent-%s.jsonl" % aid), PLANTED, age)
         path.with_name("agent-%s.meta.json" % aid).write_text(json.dumps(
-            {"agentType": "shiv-coder", "description": "check the suite", "finished": finished}))
+            {"agentType": kind, "description": "check the suite", "finished": finished}))
 
     def collected(self, now=None, scope="all"):
         collect(str(self.projects), self.db)
@@ -331,10 +331,10 @@ class ShivSessions(OrgBase):
         self.main(age=5, folder=other)
         self.sub("x1", age=5, finished=False, folder=other)
         v = self.collected()
-        self.assertEqual((v["ceo"]["sessions"], v["ceo"]["session_agents"]), ([], []))
+        self.assertEqual((v["ceo"]["sessions"], v["outside_org"]), ([], []))
         self.assertNotEqual(v["ceo"]["status"], "working")
 
-    def test_unlinked_subagents_are_session_agents_and_linked_ones_are_not_listed_twice(self):
+    def test_unlinked_subagents_are_outside_the_org_and_linked_ones_only_under_their_task(self):
         self.main(age=5)
         self.sub("live", age=5, finished=False)
         self.sub("old-open", age=org.SESSION_WINDOW_S + 60, finished=False)
@@ -344,13 +344,40 @@ class ShivSessions(OrgBase):
         collect(str(self.projects), self.db)
         self.s.set_task_state(t, "launched", actor="orchestrator", data={"agent_id": "lnk", "session": SID})
         v = self.view()
-        got = {a["id"]: a for a in v["ceo"]["session_agents"]}
+        got = {a["id"]: a for a in v["outside_org"]}
         self.assertEqual(set(got), {SID + "/live", SID + "/old-open"})
         a = got[SID + "/live"]
-        self.assertEqual((a["kind"], a["session"], a["role"], a["description"], a["status"]),
-                         ("Shiv session agent", "1a2b3c4d", "shiv-coder", "check the suite", "working"))
-        self.assertEqual(got[SID + "/old-open"]["status"], "quiet")
+        self.assertEqual((a["kind"], a["session"], a["role"], a["description"], a["status"], a["should_report_to"]),
+                         ("Launched outside the org", "1a2b3c4d", "shiv-coder", "check the suite", "working",
+                          "Director of Engineering"))
+        old = got[SID + "/old-open"]
+        self.assertEqual(old["status"], "quiet")
+        self.assertRegex(old["reason"], r"^finish not recorded; no transcript write for ")
         self.assertEqual([e["id"] for e in self.agent(v, t)["executors"]], [SID + "/lnk"])
+        self.assertNotIn(SID + "/lnk", json.dumps([v["outside_org"], v["ceo"]]))
+
+    def test_outside_org_agents_are_not_on_the_ceo_and_leave_its_team_status_alone(self):
+        self.s.set_task_state(self.ceo, "done", actor="runner")
+        self.main(age=5)
+        before = self.collected()
+        self.sub("stray", age=5, finished=False)
+        v = self.collected()
+        self.assertEqual([a["id"] for a in v["outside_org"]], [SID + "/stray"])
+        self.assertFalse(v["ceo"].get("session_agents"))
+        self.assertEqual((v["ceo"]["team_status"], v["ceo"]["counts"]),
+                         (before["ceo"]["team_status"], before["ceo"]["counts"]))
+        self.assertEqual(v["ceo"]["team_status"], "offline")
+
+    def test_should_report_to_the_director_of_the_agent_type(self):
+        self.main(age=5)
+        self.sub("c", age=5, finished=False)
+        self.sub("v", age=5, finished=False, kind="shiv-validator")
+        self.sub("x", age=5, finished=False, kind="general-purpose")
+        got = {a["id"]: a for a in self.collected()["outside_org"]}
+        self.assertEqual(got[SID + "/c"]["should_report_to"], "Director of Engineering")
+        self.assertEqual(got[SID + "/v"]["should_report_to"], "Director of Validation")
+        self.assertEqual((got[SID + "/x"]["should_report_to"], got[SID + "/x"]["should_report_reason"]),
+                         (None, "not an org role"))
 
     def test_a_deleted_transcript_is_not_listed(self):
         path = self.main(age=5)
@@ -358,11 +385,21 @@ class ShivSessions(OrgBase):
         path.unlink()
         self.assertEqual(self.view()["ceo"]["sessions"], [])
 
-    def test_workflow_agents_one_level_down_are_session_agents(self):
+    def test_workflow_agents_one_level_down_are_outside_the_org(self):
         self.main(age=5)
         self.sub("wf1", age=5, finished=False, under="workflows/wf_run-1")
         v = self.collected()
-        self.assertEqual([a["id"] for a in v["ceo"]["session_agents"]], [SID + "/wf1"])
+        self.assertEqual([a["id"] for a in v["outside_org"]], [SID + "/wf1"])
+
+    def test_an_unlinked_agent_is_a_rule_break_only_after_the_link_grace(self):
+        self.main(age=5)
+        self.sub("new", age=5, finished=False)
+        collect(str(self.projects), self.db)
+        started = org._ts(PLANTED[1]["timestamp"])  # the transcript's first record
+        fresh = self.view(now=started + 10)["outside_org"]
+        late = self.view(now=started + org.LINK_GRACE_S + 1)["outside_org"]
+        self.assertEqual([a["rule_broken"] for a in fresh], [False])
+        self.assertEqual([a["rule_broken"] for a in late], [True])
 
     def test_a_launch_recorded_without_its_session_is_listed_once_as_pending(self):
         self.main(age=5)
@@ -371,7 +408,7 @@ class ShivSessions(OrgBase):
         collect(str(self.projects), self.db)
         self.s.set_task_state(t, "launched", actor="orchestrator", data={"agent_id": "nosess"})
         v = self.view()
-        self.assertEqual(v["ceo"]["session_agents"], [])
+        self.assertEqual(v["outside_org"], [])
         self.assertEqual([e["id"] for e in self.agent(v, t)["executors"]], ["%s:nosess" % t])
 
     def test_revision_moves_when_a_live_session_transcript_is_written(self):
@@ -385,7 +422,7 @@ class ShivSessions(OrgBase):
         self.main(age=5)
         self.sub("live", age=5, finished=False)
         text = json.dumps(self.collected())
-        self.assertIn("Shiv session agent", text)
+        self.assertIn("Launched outside the org", text)
         for word in ("INPUT-SECRET", "TEXT-SECRET", "TITLE-SECRET", "echo"):
             self.assertNotIn(word, text)
 

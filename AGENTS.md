@@ -79,9 +79,11 @@
 - The monitor and the desktop connector show Shiv's own agents only. A Shiv session is a Claude
   Code main session whose working folder is this checkout; telemetry finds it in the projects folder
   named after the checkout path (`org.project_folder`). The org view lists Shiv sessions active in the
-  last 15 minutes under the CEO. Their subagents, workflow agents included, appear there as session
-  agents when no launch links them to a task (or lists them as pending); unfinished ones stay listed
-  for up to 6 h. A session agent is never attributed to a task. A Claude subagent counts toward a
+  last 15 minutes in the CEO's drawer. Every member of the org is a task (docs/ORG.md): a subagent
+  of a Shiv session, workflow agents included, that no launch links to a task (or lists as pending)
+  is listed apart as "Launched outside the org", a rule break with the director it should have
+  reported to; unfinished ones stay listed for up to 6 h. Launch every subagent as a shiv-* role
+  through `task-add` under its director, then record the launch. A Claude subagent counts toward a
   task only through its launch record: `task-state --state launched --agent-id A` stores the
   launching session (`--session`, default `CLAUDE_CODE_SESSION_ID`; refused without both), and
   `Store.agent_links()` matches `<session>/<agent id>` exactly. A launch recorded without its session
