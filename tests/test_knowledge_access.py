@@ -39,9 +39,10 @@ class Access(unittest.TestCase):
         self.assertIn("Read(//**/.git-credentials)", got["deny"])
         self.assertEqual(len(got["deny"]), len(set(got["deny"])))
         self.assertEqual(got["sandbox"]["filesystem"]["denyWrite"], [])
-        self.assertEqual({k: v for k, v in got["user_sandbox_filesystem"].items() if k != "allow"},
+        self.assertEqual({k: got["user_sandbox_filesystem"][k] for k in ("allowWrite", "denyWrite")},
                          {"allowWrite": [str(self.home)], "denyWrite": [str(self.home / c) for c in knowledge.CONTROL_FILES]})
         self.assertEqual(got["ask"], ["Bash(dangerouslyDisableSandbox:true)"])
+        self.assertIs(got["sandbox"]["autoAllowBashIfSandboxed"], False)
 
     def test_apply_keeps_other_settings_and_replaces_only_its_own_entries(self):
         b = self.base
@@ -167,6 +168,29 @@ class Access(unittest.TestCase):
         self.assertEqual(json.loads(user.read_text())["model"], "opus")
         with self.assertRaises(knowledge.KnowledgeError):
             knowledge.apply_access(settings, b / "." / "settings.local.json")
+
+    def test_command_line_connector_rules_go_to_the_user_settings(self):
+        from shiv import connectors
+        b = self.base
+        settings, user = b / "settings.local.json", b / "settings.json"
+        p = mock.patch.object(connectors, "SHIV_HOME", self.home)
+        p.start()
+        self.addCleanup(p.stop)
+        cfg = {"roots": [str(b / "docs")], "connectors": {"clis": {"tool": {
+            "check": ["tool", "whoami"], "principal_field": "email", "allow": ["Bash(tool list *)"],
+            "ask": ["Bash(tool *create*)"], "hosts": ["api.example.com"], "unsandboxed": ["tool *"]}}}}
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        knowledge.apply_access(settings, user)
+        data = json.loads(user.read_text())
+        self.assertEqual((data["permissions"]["allow"], data["permissions"]["ask"]), (["Bash(tool list *)"], ["Bash(tool *create*)"]))
+        self.assertEqual((data["sandbox"]["network"]["allowedDomains"], data["sandbox"]["excludedCommands"]),
+                         (["api.example.com"], ["tool *"]))
+        cfg["connectors"]["clis"]["tool"]["ask"] = "Bash(x)"  # not a list: refused, nothing written
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        before = user.read_bytes()
+        with self.assertRaises(knowledge.KnowledgeError):
+            knowledge.apply_access(settings, user)
+        self.assertEqual(user.read_bytes(), before)
 
     def test_wrong_field_types_and_an_older_ledger_write_nothing(self):
         b = self.base

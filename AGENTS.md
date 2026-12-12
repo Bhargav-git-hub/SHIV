@@ -90,7 +90,9 @@
   rules in `~/.claude/settings.json`, the generated `~/.claude/agents/shiv-evidence-reader.md` and
   Claude Code's session transcripts; never commit any of them. Reviewed reads are pre-approved
   (managed ask and deny rules still apply); writes are meant to come only from Shiv's main session,
-  one owner prompt each. Details: docs/SETUP.md "Connectors".
+  one owner prompt each. Command-line tools (for example a platform CLI) join through
+  `"connectors": {"clis": ...}`: read subcommands allowed, write subcommands ask. Details:
+  docs/SETUP.md "Connectors".
 - Two copies: this repo (this Mac, work history) and the publish copy (`$SHIV_HOME/publish/SHIV.git`,
   a bare clone of the owner's personal GitHub repo, personal identity, on top of his LICENSE commit;
   approved target and identity in `$SHIV_HOME/publish/config.json`). The post-commit hook runs

@@ -12,7 +12,15 @@ list: tools that run without asking). Output: $SHIV_HOME/connectors/readiness.js
 only: no result text, identity, email, URL or error excerpt is stored. An account match (true or
 false) is stored only for a connector whose health result has a mapped principal field:
 $SHIV_HOME/config.json "connectors": {"expected_accounts": [...], "principal_fields": {"<server>":
-"<dotted path to the signed-in user's address>"}}. Anything else is "unknown".
+"<dotted path to the signed-in user's address or username>", or "<path>#<Label>" for labelled text
+such as "Email: ..." (only from a record: at least three lines, each "Label: value", each label in
+"principal_labels": {"<server>": [labels the tool's profile always has]} present once, and no error,
+denial, failure or missing wording anywhere)}}. Text without a label is never searched. Anything else
+is "unknown". Optional:
+"health_tools": {"<server>": "<read tool to probe instead>"}, and "clis": {"<name>": {"check": [argv of
+a read-only identity command printing JSON], "principal_field": "<field>", "allow": [Bash read rules],
+"ask": [Bash write rules], "hosts": [network hosts], "unsandboxed": [sandbox.excludedCommands
+patterns]}} for command-line tools; `shiv.knowledge access --user` applies their rules.
 
 The probe runs `claude -p --permission-mode dontAsk` and asks for one call per health tool; tools
 the owner's settings already allow (the reviewed reads) could also run, but only the requested health
@@ -51,6 +59,7 @@ READY_DAYS = 7
 READINESS = SHIV_HOME / "connectors" / "readiness.json"
 READER_RECORD = SHIV_HOME / "connectors" / "reader.json"
 ACTION_POLICY = "intended: writes only from Shiv's main session, one owner prompt per call (walls gate)"
+ADDRESS = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
 IDENTITY_KEYS = ("email", "mail", "userprincipalname", "upn", "username", "login", "user_email")
 PRINCIPAL_PATHS = ("user", "me", "profile", "data", "result", "account", "current_user", "principal")
 TEMPLATE = REPO_ROOT / "shiv" / "templates" / "evidence-reader.md"
@@ -78,6 +87,7 @@ def inventory():
     """{server: {"service", "tools": n, "read": [tool ids the walls allow], "health": tool id or None}}"""
     from shiv.knowledge import read_tools  # the walls' reviewed read list, the one the allow rules use
     auto = set(read_tools())
+    override = _connector_config().get("health_tools") or {}
     by_server = {s: [] for s in _lines(SHIV_HOME / "connectors.txt")}
     for tool in _lines(SHIV_HOME / "mcp_tool_names.txt"):
         parts = tool.split("__")
@@ -87,8 +97,8 @@ def inventory():
     for server, tools in sorted(by_server.items()):
         read = sorted(t for t in tools if t in auto)
         names = [(t, t.split("__", 2)[2]) for t in read]
-        health = (next((t for t, n in names if HEALTH.search(n)), None)
-                  or next((t for t, n in names if IDENTITY.search(n)), None))
+        health = (override.get(server) if isinstance(override, dict) and override.get(server) in read else None) or (
+            next((t for t, n in names if HEALTH.search(n)), None) or next((t for t, n in names if IDENTITY.search(n)), None))
         out[server] = {"service": service_of(server), "tools": len(tools), "read": read, "health": health}
     return out
 
@@ -111,15 +121,47 @@ def account_policy(server, expected=None, mapped=None):
     """A fingerprint of the account settings used for this connector (the current ones unless given)."""
     expected = expected_accounts() if expected is None else expected
     mapped = principal_fields() if mapped is None else mapped
-    return hashlib.sha256(json.dumps([sorted(expected), mapped.get(server)]).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([sorted(expected), mapped.get(server),
+                                      principal_labels().get(server)]).encode()).hexdigest()[:16]
+
+
+def principal_labels():
+    found = _connector_config().get("principal_labels") or {}
+    return {k: [x for x in v if isinstance(x, str)] for k, v in found.items()
+            if isinstance(k, str) and isinstance(v, list)} if isinstance(found, dict) else {}
 
 
 def principal_fields():
     found = _connector_config().get("principal_fields") or {}
-    return {k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(found, dict) else {}
+    out = {k: v for k, v in found.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(found, dict) else {}
+    out.update({c["id"]: c["principal_field"] for c in cli_connectors().values() if c["principal_field"]})
+    return out
 
 
-def verdict(text, expected=(), principal=None):
+def cli_connectors():
+    """{name: {"check", "principal_field", "allow", "ask", "hosts", "unsandboxed"}} from the config.
+    ConnectorError when an entry has the wrong shape."""
+    found = _connector_config().get("clis") or {}
+    if not isinstance(found, dict):
+        raise ConnectorError("connectors.clis must be an object")
+    out = {}
+    for name, c in found.items():
+        lists = {k: c.get(k, []) if isinstance(c, dict) else None for k in ("check", "allow", "ask", "hosts", "unsandboxed")}
+        if not re.fullmatch(r"[a-z0-9-]+", str(name)) or not isinstance(c, dict) or not lists["check"] or any(
+                not isinstance(v, list) or not all(isinstance(x, str) and x for x in v) for v in lists.values()) or \
+                not isinstance(c.get("principal_field"), (str, type(None))):
+            raise ConnectorError("connectors.clis.%s: needs a check argv and lists of strings" % name)
+        check = [os.path.expanduser(lists["check"][0])] + lists["check"][1:]
+        digest = hashlib.sha256(json.dumps(check).encode()).hexdigest()[:8]
+        out[name] = dict(lists, check=check, principal_field=c.get("principal_field") or None,
+                         id="cli:%s:%s" % (name, digest))  # evidence is bound to this exact check
+    return out
+
+
+ERROR_WORDS = re.compile(r"error|denied|warning|fail|forbidden|unauthori[sz]ed|invalid|missing|not found|expired", re.I)
+
+
+def verdict(text, expected=(), principal=None, required=()):
     """(outcome, authenticated, account_match) from a health tool's result text, by the fields it
     states. account_match is compared only at the mapped principal field (a dotted path to the
     signed-in user's address); without a mapping, or when that field is missing, it is None."""
@@ -139,13 +181,28 @@ def verdict(text, expected=(), principal=None):
             for v in x:
                 walk(v)
     walk(data)
-    match = None
-    if principal and expected:
+    match, named = None, False
+    if principal:
+        path, _, label = principal.partition("#")
         node = data
-        for key in principal.split("."):
+        for key in path.split("."):
             node = node.get(key) if isinstance(node, dict) else None
-        if isinstance(node, str) and "@" in node:
-            match = node.casefold() in expected
+        identity = None
+        if isinstance(node, str) and node.strip():
+            if label:  # labelled text ("Email: ..."): only a record in the tool's documented shape
+                rows = [ln for ln in node.splitlines() if ln.strip()]
+                labels = [ln.split(":", 1)[0].strip() for ln in rows if ":" in ln]
+                record = (bool(required) and len(rows) >= 3 and len(labels) == len(rows)  # a documented shape is required
+                          and not ERROR_WORDS.search(node) and all(labels.count(r) == 1 for r in list(required) + [label]))
+                lines = [ln.split(":", 1)[1].strip() for ln in rows
+                         if ":" in ln and ln.split(":", 1)[0].strip() == label] if record else []
+                identity = lines[0] if len(lines) == 1 and lines[0] and not re.search(r"\s", lines[0]) else None
+            elif not re.search(r"\s", node.strip()):  # a structured field: the whole value is the identity
+                identity = node.strip()
+        if identity:
+            named = bool(ADDRESS.fullmatch(identity) or re.fullmatch(r"[\w.-]+", identity))
+            if expected:  # any other principal, whatever its shape, is not an expected account
+                match = identity.casefold() in expected
     auth = found.get("authenticated") if isinstance(found.get("authenticated"), bool) else None
     status = str(found.get("status", "")).lower()
     if auth is False or found.get("success") is False or found.get("healthy") is False or \
@@ -153,10 +210,12 @@ def verdict(text, expected=(), principal=None):
         return "error", auth, match
     if auth is True or found.get("success") is True or found.get("healthy") is True or status in ("healthy", "ok", "up"):
         return "ok", auth, match
+    if named:  # an identity result with no health fields: the call reached the service as someone
+        return "ok", auth, match
     return "unknown response", None, match
 
 
-def parse_stream(lines, wanted, expected=(), principals=None):
+def parse_stream(lines, wanted, expected=(), principals=None, labels=None):
     """{tool: {"outcome", "authenticated", "account_match"}} for each wanted tool, from a stream-json
     transcript's tool_use and tool_result records only. principals maps a tool to its principal field."""
     calls, results = {}, {}
@@ -184,7 +243,7 @@ def parse_stream(lines, wanted, expected=(), principals=None):
         elif got[0][0]:
             out[tool] = {"outcome": "error", "authenticated": None, "account_match": None}
         else:
-            outcome, auth, match = verdict(got[0][1], expected, (principals or {}).get(tool))
+            outcome, auth, match = verdict(got[0][1], expected, (principals or {}).get(tool), (labels or {}).get(tool, ()))
             out[tool] = {"outcome": outcome, "authenticated": auth, "account_match": match}
     return out
 
@@ -218,8 +277,10 @@ def probe(timeout=300, run=subprocess.run):
         lines = (out.decode(errors="replace") if isinstance(out, bytes) else out).splitlines()
     finally:
         shutil.rmtree(work, ignore_errors=True)  # nothing of the session is kept
+    need = principal_labels()
     got = parse_stream(lines, tools, expected,
-                       {v["health"]: mapped[s] for s, v in inv.items() if v["health"] and s in mapped})
+                       {v["health"]: mapped[s] for s, v in inv.items() if v["health"] and s in mapped},
+                       {v["health"]: need[s] for s, v in inv.items() if v["health"] and s in need})
     now = _now()
     old = _readiness().get("servers") or {}
     record = {"checked_at": now, "context": "headless claude -p, dontAsk", "servers": {}}
@@ -231,6 +292,17 @@ def probe(timeout=300, run=subprocess.run):
                                      "account_match": r["account_match"] if r else None,
                                      "account_policy": account_policy(server, expected, mapped),
                                      "agent_paths": (old.get(server) or {}).get("agent_paths") or {}}
+    for name, c in cli_connectors().items():  # read-only identity commands, run directly
+        server = c["id"]
+        try:
+            r = run(c["check"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+            outcome, auth, match = (verdict(r.stdout or "", expected, mapped.get(server)) if r.returncode == 0
+                                    else ("error", None, None))
+        except (OSError, subprocess.TimeoutExpired):
+            outcome, auth, match = "error", None, None
+        record["servers"][server] = {"health_tool": server, "outcome": outcome, "authenticated": auth,
+                                     "account_match": match, "account_policy": account_policy(server, expected, mapped),
+                                     "kind": "cli", "agent_paths": (old.get(server) or {}).get("agent_paths") or {}}
     _write_json(READINESS, record)
     return record
 
@@ -278,7 +350,8 @@ def _age(stamp, now):
 def agent_check(answer, now=None):
     """Record the evidence reader's own check, from an answer file:
     {"checked_at": "<ISO time of the reader's run>", "source": "reported by the reader" | "subagent tool
-    results", "checks": [{"tool": "<health tool id>", "outcome": "ok" | "error" | "not available"}]}.
+    results" | "session tool results" (a command-line connector run from an OpenShiv session's shell),
+    "checks": [{"tool": "<health tool id, or cli:<name>>", "outcome": "ok" | "error" | "not available"}]}.
     The run time, not the import time, dates each result; an answer older than READY_DAYS or from the
     future is refused. Results are kept per health tool: an older one never replaces a newer one, the
     same one again changes nothing, and a different outcome with the same time is refused. Status shows
@@ -294,7 +367,7 @@ def agent_check(answer, now=None):
     age = _age(ran, now) if isinstance(ran, str) else None
     if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
         raise ConnectorError("%s has no checks list" % answer)
-    if source not in ("reported by the reader", "subagent tool results"):
+    if source not in ("reported by the reader", "subagent tool results", "session tool results"):
         raise ConnectorError("%s names an unknown source" % answer)
     if age is None or age < 0 or age > READY_DAYS:
         raise ConnectorError("%s needs checked_at within the last %d days, not in the future" % (answer, READY_DAYS))
@@ -362,6 +435,27 @@ def status(now=None):
                      "action_policy": ACTION_POLICY, "headless_passed": passed,
                      "ready_for_agents": passed and agent.get("outcome") == "ok" and agent_age is not None
                      and 0 <= agent_age <= READY_DAYS})
+    for name, c in cli_connectors().items():
+        server = c["id"]
+        p = (ready.get("servers") or {}).get(server) or {}
+        same_policy = bool(p) and p.get("account_policy") == account_policy(server)
+        agent = (p.get("agent_paths") or {}).get(server) or {}
+        agent_age = _age(agent.get("checked_at"), now)
+        passed = (p.get("outcome") == "ok" and same_policy and age is not None and 0 <= age <= READY_DAYS
+                  and p.get("account_match") is not False)
+        rows.append({"service": name, "server": server, "configured": True, "read_tools": len(c["allow"]),
+                     "other_tools": len(c["ask"]), "health_tool": server,
+                     "headless": (p.get("outcome", "not checked") if same_policy or not p
+                                  else "account settings changed: probe again"),
+                     "authenticated": p.get("authenticated") if p else None,
+                     "account_match": p.get("account_match") if same_policy else None,
+                     "checked_at": checked if p else None, "age_days": round(age, 1) if p and age is not None else None,
+                     "context": "command line" if p else None,
+                     "agent_path": ("%s (imported: %s)" % (agent["outcome"], agent.get("source", "reported"))
+                                    if agent else "not checked"), "agent_checked_at": agent.get("checked_at"),
+                     "action_policy": ACTION_POLICY, "headless_passed": passed,
+                     "ready_for_agents": passed and agent.get("outcome") == "ok" and agent_age is not None
+                     and 0 <= agent_age <= READY_DAYS})
     present = {r["service"] for r in rows}
     rows += [{"service": s, "server": None, "configured": False, "headless": "not configured",
               "agent_path": "not configured", "ready_for_agents": False} for s in SERVICES if s not in present]
@@ -375,7 +469,7 @@ def reader_status(now=None):
         rec = json.loads(READER_RECORD.read_text())
     except (OSError, ValueError):
         return {"generated_at": None, "stale": True}
-    current = sorted(r["server"] for r in status(now) if r.get("headless_passed"))
+    current = sorted(r["server"] for r in status(now) if r.get("headless_passed") and not r["server"].startswith("cli:"))
     age = _age(rec.get("generated_at"), now)
     return {"generated_at": rec.get("generated_at"), "servers": rec.get("servers", []),
             "stale": age is None or age > READY_DAYS or rec.get("servers") != current
@@ -384,6 +478,7 @@ def reader_status(now=None):
 
 def _reader_tools(servers):
     inv = inventory()
+    servers = [s for s in servers if not s.startswith("cli:")]  # the reader has no shell
     return ["Read", "Grep", "Glob"] + [t for s in servers if s in inv for t in inv[s]["read"]]
 
 
@@ -394,8 +489,8 @@ def agent_dir():
 def install_reader():
     """Write the evidence reader with Read, Grep, Glob and the walls' read tools of the connectors whose
     headless check passed (the reader needs their tools to run its own agent-path check)."""
-    servers = sorted(r["server"] for r in status() if r.get("headless_passed"))
-    tools = _reader_tools(servers)
+    servers = sorted(r["server"] for r in status() if r.get("headless_passed") and not r["server"].startswith("cli:"))
+    tools = _reader_tools(servers)  # the reader has no shell, so command-line connectors are not its
     target = agent_dir() / "shiv-evidence-reader.md"
     if target.is_symlink() or (target.exists() and MARKER not in target.read_text(encoding="utf-8")):
         raise ConnectorError("%s exists and was not written by this command; not replacing it" % target)

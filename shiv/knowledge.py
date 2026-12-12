@@ -198,11 +198,20 @@ def access():
     # Every ask path is closed to the shell too, so a git command that would rewrite one (AGENTS.md in an
     # agent worktree) has to leave the sandbox, which asks the owner.
     closed = ask + [_edit(d) for d in writes.get("deny") or []]
-    sandbox = {"enabled": True, "failIfUnavailable": True, "filesystem": {"denyWrite": [_sandbox_path(a) for a in closed]}}
+    sandbox = {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
+               "filesystem": {"denyWrite": [_sandbox_path(a) for a in closed]}}
     # The sandbox ignores write grants from a project's settings, so $SHIV_HOME is opened in the user
     # settings; with the sandbox off (every other project today) the entries do nothing.
+    from shiv import connectors  # command-line connectors from the same machine-local config
+    try:
+        clis = connectors.cli_connectors()
+    except connectors.ConnectorError as exc:
+        raise KnowledgeError("%s; nothing changed" % exc)
     user = {"allowWrite": [str(SHIV_HOME)], "denyWrite": [str(SHIV_HOME / c) for c in CONTROL_FILES],
-            "allow": read_tools()}
+            "allow": read_tools() + [r for c in clis.values() for r in c["allow"]],
+            "ask": [r for c in clis.values() for r in c["ask"]],
+            "allowedDomains": [h for c in clis.values() for h in c["hosts"]],
+            "excludedCommands": [x for c in clis.values() for x in c["unsandboxed"]]}
     return {"additionalDirectories": [], "deny": deny,
             "allow": ["Read(/%s/**)" % r for r in kept] + [_edit(a) for a in writes.get("allow") or []],
             "ask": ask + ["Bash(dangerouslyDisableSandbox:true)"], "hooks": hooks, "sandbox": sandbox,
@@ -281,7 +290,9 @@ def apply_access(settings, user=None):
             raise KnowledgeError("--user must name another settings file; nothing changed")
         uadded = {}
         for key, entries in want["user_sandbox_filesystem"].items():
-            where = (udata.setdefault("permissions", {}) if key == "allow"
+            where = (udata.setdefault("permissions", {}) if key in ("allow", "ask")
+                     else udata.setdefault("sandbox", {}).setdefault("network", {}) if key == "allowedDomains"
+                     else udata.setdefault("sandbox", {}) if key == "excludedCommands"
                      else udata.setdefault("sandbox", {}).setdefault("filesystem", {}))
             ours = record.get(str(user), {}).get(key, [])
             kept = [x for x in where.get(key, []) if x not in ours]

@@ -186,8 +186,11 @@ Connector names stay on this machine: `$SHIV_HOME/connectors.txt` (server names)
   settings already allow could also run; only the health tools are recorded). The outcome comes from
   the tool results: ok, error, unknown response, not reached or no health tool, plus authenticated
   and an account match: only for a connector whose signed-in user field is mapped in
-  `$SHIV_HOME/config.json` (`"connectors": {"expected_accounts": [...], "principal_fields":
-  {"<server>": "<dotted path>"}}`), else unknown.
+  `$SHIV_HOME/config.json` (`"connectors": {"expected_accounts": [addresses and usernames],
+  "principal_fields": {"<server>": "<dotted path>"}}`), else unknown. A mapped field that holds text
+  counts when it contains exactly one address. `"health_tools": {"<server>": "<read tool>"}` probes
+  another read tool (for example an identity tool where a connector has no health tool); a result
+  that names the user counts as reachable.
   `$SHIV_HOME/connectors/readiness.json` keeps those fields only, no result text.
 - `python3 -m shiv.connectors install-reader`: writes `~/.claude/agents/shiv-evidence-reader.md`
   (mode 600; it names this machine's connectors, as Claude Code's own session transcripts under
@@ -200,6 +203,15 @@ Connector names stay on this machine: `$SHIV_HOME/connectors.txt` (server names)
   taken from the session's tool-result records). An answer older than 7 days or from the future is
   refused, a newer result for the same tool is never replaced, and a result counts only for the
   connector's current health tool; status shows it as imported.
+- Command-line tools as connectors: `"clis": {"<name>": {"check": [argv of a read-only identity
+  command that prints JSON], "principal_field": "email", "allow": [Bash rules for read subcommands],
+  "ask": [Bash rules for write subcommands], "hosts": [network hosts], "unsandboxed": [patterns]}}`.
+  The probe runs each check directly. `--user` adds the allow and ask rules to the user settings, the
+  hosts to `sandbox.network.allowedDomains`, and the patterns to `sandbox.excludedCommands` (Go-based
+  CLIs fail TLS verification inside the macOS sandbox, so they run outside it, still under their
+  permission rules). Write allow rules with the subcommand before any `*`; ask rules may put `*` on
+  both sides and win over allow rules. Their agent-path check runs the check command from an OpenShiv
+  session's shell (`"source": "session tool results"`).
 - `python3 -m shiv.connectors status`, and the Control view of the monitor (owner sign-in), show per
   connector: reads, other tools (ask), headless check and its age, account (verified, mismatch,
   unknown), agent path and "ready for agents" (both checks ok within 7 days, no account mismatch).

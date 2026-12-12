@@ -259,6 +259,63 @@ class Connectors(unittest.TestCase):
         row = next(r for r in connectors.status() if r["server"] == "srv_Jira")
         self.assertEqual((row["account_match"], row["headless"]), (None, "account settings changed: probe again"))
 
+    def test_usernames_text_fields_identity_tools_and_command_line_connectors(self):
+        exp = ["owner@example.com", "owner"]
+        self.assertEqual(connectors.verdict(json.dumps({"data": {"status": "healthy", "user": "owner"}}), exp, "data.user"),
+                         ("ok", None, True))
+        self.assertEqual(connectors.verdict(json.dumps({"data": {"status": "healthy", "user": "intruder"}}), exp, "data.user")[2],
+                         False)
+        need = ["User ID", "Username"]
+        text = json.dumps({"result": "User ID: U1\nUsername: owner_name\nEmail: owner@example.com\nStatus:  \n"})
+        self.assertEqual(connectors.verdict(text, exp, "result#Email", need), ("ok", None, True))  # identity tool
+        self.assertEqual(connectors.verdict(text, exp, "result#Email", ["User ID", "Team"])[0], "unknown response")
+        signin = json.dumps({"result": "Status: Access refused\nReason: Sign-in required\nEmail: owner@example.com"})
+        self.assertEqual(connectors.verdict(signin, exp, "result#Email"), ("unknown response", None, None))  # no shape configured
+        self.assertEqual(connectors.verdict(text, exp, "result#Email"), ("unknown response", None, None))
+        for d in ("Status: Permission denied\nReason: Missing scope\nEmail: owner@example.com",
+                  "User ID: U1\nUsername: x\nStatus: Permission denied\nEmail: owner@example.com"):
+            self.assertEqual(connectors.verdict(json.dumps({"result": d}), exp, "result#Email", need),
+                             ("unknown response", None, None), d)
+        other = json.dumps({"result": "User ID: U2\nUsername: other\nEmail: other!owner@example.com\nStatus: Contact owner@example.com"})
+        other = other.replace("Status: Contact owner@example.com", "Title: Contact owner@example.com")
+        self.assertEqual(connectors.verdict(other, exp, "result#Email", need)[2], False)  # the Email line, not the title
+        for d in ("Permission denied\nEmail: owner@example.com", "Error: denied\nUser ID: U1\nEmail: owner@example.com",
+                  "Email: owner@example.com"):
+            self.assertEqual(connectors.verdict(json.dumps({"result": d}), exp, "result#Email"), ("unknown response", None, None), d)
+        denied = json.dumps({"result": "Permission denied for owner@example.com"})
+        self.assertEqual(connectors.verdict(denied, exp, "result#Email"), ("unknown response", None, None))
+        self.assertEqual(connectors.verdict(denied, exp, "result"), ("unknown response", None, None))  # text: no label
+        self.assertIs(connectors.verdict(json.dumps({"status": "ok", "u": "other!owner@example.com"}), exp, "u")[2], False)
+        cfg = json.loads((self.home / "config.json").read_text())
+        cfg["connectors"]["health_tools"] = {"srv_Teams": "mcp__srv_Teams__teams_list_chats"}
+        cfg["connectors"]["clis"] = {"tool": {"check": ["tool", "whoami"], "principal_field": "email",
+                                              "allow": ["Bash(tool list *)"], "ask": ["Bash(tool *create*)"]}}
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        self.assertEqual(connectors.inventory()["srv_Teams"]["health"], "mcp__srv_Teams__teams_list_chats")
+        claude = self.fake_run({"mcp__srv_Jira__jira_health": (False, json.dumps({"status": "healthy"}))})
+
+        def run(cmd, **kw):
+            if cmd[0] == "tool":
+                return mock.Mock(returncode=0, stdout=json.dumps({"email": "Owner@Example.com", "id": 7}))
+            return claude(cmd, **kw)
+        record = connectors.probe(run=run)
+        tid = connectors.cli_connectors()["tool"]["id"]
+        self.assertTrue(tid.startswith("cli:tool:"))
+        self.assertEqual({k: record["servers"][tid][k] for k in ("outcome", "account_match", "kind")},
+                         {"outcome": "ok", "account_match": True, "kind": "cli"})
+        row = next(r for r in connectors.status() if r["server"] == tid)
+        self.assertEqual((row["service"], row["read_tools"], row["other_tools"], row["headless_passed"]), ("tool", 1, 1, True))
+        cfg["connectors"]["clis"]["tool"]["check"] = ["tool", "--profile", "other", "whoami"]  # another check
+        (self.home / "config.json").write_text(json.dumps(cfg))
+        row = next(r for r in connectors.status() if r["service"] == "tool")
+        self.assertEqual((row["headless"], row["ready_for_agents"]), ("not checked", False))
+        good = dict(cfg["connectors"]["clis"]["tool"])
+        for key, bad in (("check", []), ("ask", False), ("principal_field", False)):
+            cfg["connectors"]["clis"]["tool"] = dict(good, **{key: bad})  # one bad field at a time
+            (self.home / "config.json").write_text(json.dumps(cfg))
+            with self.assertRaises(connectors.ConnectorError, msg=bad):
+                connectors.cli_connectors()
+
     def test_owner_control_view_gets_only_allowlisted_fields(self):
         from shiv.monitor import control as ctl
         from shiv.runner.store import Store
