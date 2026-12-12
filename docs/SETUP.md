@@ -166,3 +166,45 @@ A missing required source stops the packet. Links are followed one level, inside
 The pack never leaves the machine, never enters the repo, and goes only to engines cleared for
 company data. A new machine starts with an empty list. Something from a conversation reaches the
 pack only after it is saved to a memory or instruction file.
+
+## Connectors (machine-local)
+
+Connector names stay on this machine: `$SHIV_HOME/connectors.txt` (server names) and
+`$SHIV_HOME/mcp_tool_names.txt` (tool ids). The read list is the walls' reviewed list
+(`/Library/Application Support/OpenShiv/auto_tools.json`).
+
+- Reads: `python3 -m shiv.knowledge access --apply ~/SHIV/.claude/settings.local.json --user
+  ~/.claude/settings.json` adds an allow rule for each tool on the walls' read list (OpenShiv's own
+  isolated runner excluded) to the user settings, so those reads run without asking in every session,
+  subagents included, unless a managed ask or deny rule covers the tool (today one Teams transcript
+  tool still asks).
+- Writes (intended policy): no agent makes one. Roles return proposed actions; Shiv's main session
+  makes each call, and the walls' gate puts it to the owner as one prompt (any connector tool not on
+  the read list). Hardware, DUT and MODS actions keep their own approval boundary.
+- `python3 -m shiv.connectors probe`: one headless `claude -p --permission-mode dontAsk
+  --no-session-persistence` session is asked to call each connector's health tool once (reads the
+  settings already allow could also run; only the health tools are recorded). The outcome comes from
+  the tool results: ok, error, unknown response, not reached or no health tool, plus authenticated
+  and an account match: only for a connector whose signed-in user field is mapped in
+  `$SHIV_HOME/config.json` (`"connectors": {"expected_accounts": [...], "principal_fields":
+  {"<server>": "<dotted path>"}}`), else unknown.
+  `$SHIV_HOME/connectors/readiness.json` keeps those fields only, no result text.
+- `python3 -m shiv.connectors install-reader`: writes `~/.claude/agents/shiv-evidence-reader.md`
+  (mode 600; it names this machine's connectors, as Claude Code's own session transcripts under
+  `~/.claude/projects` do for any session) from `shiv/templates/evidence-reader.md`,
+  with Read, Grep, Glob and the read tools of the connectors whose headless check passed. It has no
+  write, shell or web tool.
+- Agent path: spawn that reader through the Agent tool and have it call each health tool; record the
+  result with `python3 -m shiv.connectors agent-check --answer FILE`, where the file gives the run's
+  `checked_at`, the `checks` and a `source` ("reported by the reader", or "subagent tool results" when
+  taken from the session's tool-result records). An answer older than 7 days or from the future is
+  refused, a newer result for the same tool is never replaced, and a result counts only for the
+  connector's current health tool; status shows it as imported.
+- `python3 -m shiv.connectors status`, and the Control view of the monitor (owner sign-in), show per
+  connector: reads, other tools (ask), headless check and its age, account (verified, mismatch,
+  unknown), agent path and "ready for agents" (both checks ok within 7 days, no account mismatch).
+  Requested services with no connector show "not configured". "Ready for agents" is routing guidance:
+  Shiv sends evidence questions only to those connectors and regenerates the reader when status marks
+  it stale (older than 7 days, or its connectors or read tools changed); nothing enforces it at run time.
+  The account column is "verified" only for a mapped principal field that matches.
+

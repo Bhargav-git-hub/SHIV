@@ -68,6 +68,14 @@ through the tuning trials). Tools specific to one machine stay out of the files 
 reviews that need several agents (elephant drafts, goldfish reviewers) run as separate Shiv
 launches, because a subagent cannot start subagents.
 
+Connectors: Shiv gathers evidence itself or through the evidence reader, a role generated on each
+machine (`python3 -m shiv.connectors install-reader`) because its tool list names that machine's
+connectors: Read, Grep, Glob and the read tools of connectors whose headless check passed, nothing
+that writes. The walls' reviewed connector reads are pre-approved (managed ask and deny rules still
+apply). Intended write policy: every write is made by Shiv's main session, as one owner prompt from
+the walls' gate. Readiness per connector is in the Control view (docs/SETUP.md,
+"Connectors").
+
 ## Gates
 
 Any action that sends, posts, creates, updates, deletes, pushes, merges, runs, logs in or installs

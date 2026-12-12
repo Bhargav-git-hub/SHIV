@@ -16,7 +16,8 @@ class Access(unittest.TestCase):
         self.home = self.base / "shiv"
         self.home.mkdir()
         for p in (mock.patch.object(knowledge, "SHIV_HOME", self.home),
-                  mock.patch.object(knowledge, "APPLIED", self.home / "knowledge" / "applied.json")):
+                  mock.patch.object(knowledge, "APPLIED", self.home / "knowledge" / "applied.json"),
+                  mock.patch.object(knowledge, "WALLS_READ_LIST", self.base / "no-walls.json")):
             p.start()
             self.addCleanup(p.stop)
         for d in ("docs/repo", "bench", "other"):
@@ -38,8 +39,8 @@ class Access(unittest.TestCase):
         self.assertIn("Read(//**/.git-credentials)", got["deny"])
         self.assertEqual(len(got["deny"]), len(set(got["deny"])))
         self.assertEqual(got["sandbox"]["filesystem"]["denyWrite"], [])
-        self.assertEqual(got["user_sandbox_filesystem"], {"allowWrite": [str(self.home)],
-                                                          "denyWrite": [str(self.home / c) for c in knowledge.CONTROL_FILES]})
+        self.assertEqual({k: v for k, v in got["user_sandbox_filesystem"].items() if k != "allow"},
+                         {"allowWrite": [str(self.home)], "denyWrite": [str(self.home / c) for c in knowledge.CONTROL_FILES]})
         self.assertEqual(got["ask"], ["Bash(dangerouslyDisableSandbox:true)"])
 
     def test_apply_keeps_other_settings_and_replaces_only_its_own_entries(self):
@@ -140,12 +141,24 @@ class Access(unittest.TestCase):
                 knowledge.apply_access(settings, user)
             self.assertEqual((settings.read_bytes(), user.read_bytes(), knowledge.APPLIED.read_bytes()), before)
 
-    def test_user_settings_get_only_the_runtime_folder_and_keep_their_own_entries(self):
+    def test_user_settings_get_the_runtime_folder_and_read_tools_and_keep_their_own_entries(self):
         b = self.base
         settings, user = b / "settings.local.json", b / "settings.json"
-        user.write_text(json.dumps({"model": "opus", "sandbox": {"filesystem": {"allowWrite": ["~/.kube"]}}}))
+        user.write_text(json.dumps({"model": "opus", "sandbox": {"filesystem": {"allowWrite": ["~/.kube"]}},
+                                    "permissions": {"allow": ["Bash(ls)"]}}))
+        walls = b / "walls.json"
+        walls.write_text(json.dumps(["mcp__srv_Jira__jira_search", "mcp__shiv-isolated__run", "Bash(rm *)",
+                                     "mcp__srv_Jira__jira_get_issue"]))
+        p = mock.patch.object(knowledge, "WALLS_READ_LIST", walls)
+        p.start()
+        self.addCleanup(p.stop)
         self.config([str(b / "docs")])
         knowledge.apply_access(settings, user)
+        self.assertEqual(json.loads(user.read_text())["permissions"]["allow"],
+                         ["Bash(ls)", "mcp__srv_Jira__jira_get_issue", "mcp__srv_Jira__jira_search"])
+        walls.write_text(json.dumps(["mcp__srv_Jira__jira_search"]))  # the walls drop a tool
+        knowledge.apply_access(settings, user)
+        self.assertEqual(json.loads(user.read_text())["permissions"]["allow"], ["Bash(ls)", "mcp__srv_Jira__jira_search"])
         fs = json.loads(user.read_text())["sandbox"]["filesystem"]
         self.assertEqual(fs["allowWrite"], ["~/.kube", str(self.home)])
         self.assertIn(str(self.home / "*.json"), fs["denyWrite"])

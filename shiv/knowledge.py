@@ -36,8 +36,10 @@ tools always ask about (in any permission mode: instructions, skills, settings),
 file tools never write, "receipts": absolute or ~/ paths whose writes by a file tool are logged by
 scripts/write_receipt.py in $SHIV_HOME/writes.log}. Claude Code applies deny, then ask, then allow.
 Sandboxed shell commands may write the session folder, the temp folder and $SHIV_HOME except its
-control files (CONTROL_FILES), never an "ask" or "deny" path. The sandbox of Claude Code 2.1.325 ignored write grants from a project's settings, so
---user opens $SHIV_HOME in the user settings.
+control files (CONTROL_FILES), never an "ask" or "deny" path. The sandbox of Claude Code 2.1.325
+ignored write grants from a project's settings, so --user opens $SHIV_HOME in the user settings.
+--user also allows the walls' reviewed connector read tools there (read_tools), so reads never ask,
+in any session; a managed ask rule still wins, and writes ask for each call.
 """
 from __future__ import annotations
 
@@ -121,6 +123,21 @@ def receipt_patterns(cfg):
     return [os.path.normpath(os.path.expanduser(p)) for p in found]
 
 
+WALLS_READ_LIST = Path("/Library/Application Support/OpenShiv/auto_tools.json")
+
+
+def read_tools():
+    """The connector read tools that run without asking, in every session: the walls' reviewed read
+    list (root-owned copy), less OpenShiv's own tools (its isolated runner runs commands, not reads).
+    Writes stay out: the walls ask the owner for each one."""
+    try:
+        listed = json.loads(WALLS_READ_LIST.read_text())
+    except (OSError, ValueError):
+        return []
+    return sorted(t for t in listed if isinstance(t, str) and t.startswith("mcp__")
+                  and not t.split("__")[1].startswith("shiv-") and re.fullmatch(r"[\w.-]+", t))
+
+
 def _edit(rule):
     return rule if rule.startswith(("Edit(", "Read(")) else "Edit(%s)" % rule
 
@@ -184,7 +201,8 @@ def access():
     sandbox = {"enabled": True, "failIfUnavailable": True, "filesystem": {"denyWrite": [_sandbox_path(a) for a in closed]}}
     # The sandbox ignores write grants from a project's settings, so $SHIV_HOME is opened in the user
     # settings; with the sandbox off (every other project today) the entries do nothing.
-    user = {"allowWrite": [str(SHIV_HOME)], "denyWrite": [str(SHIV_HOME / c) for c in CONTROL_FILES]}
+    user = {"allowWrite": [str(SHIV_HOME)], "denyWrite": [str(SHIV_HOME / c) for c in CONTROL_FILES],
+            "allow": read_tools()}
     return {"additionalDirectories": [], "deny": deny,
             "allow": ["Read(/%s/**)" % r for r in kept] + [_edit(a) for a in writes.get("allow") or []],
             "ask": ask + ["Bash(dangerouslyDisableSandbox:true)"], "hooks": hooks, "sandbox": sandbox,
@@ -262,12 +280,13 @@ def apply_access(settings, user=None):
         if user == settings:
             raise KnowledgeError("--user must name another settings file; nothing changed")
         uadded = {}
-        fs = udata.setdefault("sandbox", {}).setdefault("filesystem", {})
         for key, entries in want["user_sandbox_filesystem"].items():
+            where = (udata.setdefault("permissions", {}) if key == "allow"
+                     else udata.setdefault("sandbox", {}).setdefault("filesystem", {}))
             ours = record.get(str(user), {}).get(key, [])
-            kept = [x for x in fs.get(key, []) if x not in ours]
+            kept = [x for x in where.get(key, []) if x not in ours]
             uadded[key] = [x for x in entries if x not in kept]
-            fs[key] = kept + uadded[key]
+            where[key] = kept + uadded[key]
     _write_settings(settings, data)
     record[str(settings)] = added
     if user:

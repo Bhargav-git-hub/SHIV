@@ -85,6 +85,12 @@
   and write limits for sandboxed commands (not for hooks, MCP servers or commands the owner lets
   leave the sandbox). With Claude Code 2.1.325 the sandbox ignored write grants in project settings,
   so `$SHIV_HOME` is opened in the user settings. Never put a company path or name in the repo.
+- Connectors: `shiv/connectors.py` (inventory, probe, readiness, generated evidence reader;
+  template in `shiv/templates/`). On this Mac connector names are in `$SHIV_HOME`, the read allow
+  rules in `~/.claude/settings.json`, the generated `~/.claude/agents/shiv-evidence-reader.md` and
+  Claude Code's session transcripts; never commit any of them. Reviewed reads are pre-approved
+  (managed ask and deny rules still apply); writes are meant to come only from Shiv's main session,
+  one owner prompt each. Details: docs/SETUP.md "Connectors".
 - Two copies: this repo (this Mac, work history) and the publish copy (`$SHIV_HOME/publish/SHIV.git`,
   a bare clone of the owner's personal GitHub repo, personal identity, on top of his LICENSE commit;
   approved target and identity in `$SHIV_HOME/publish/config.json`). The post-commit hook runs

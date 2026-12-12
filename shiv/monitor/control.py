@@ -221,6 +221,11 @@ class Control:
         except knowledge.KnowledgeError as exc:
             know = {"error": str(exc)}
         engs, roles = engines.config()
+        from shiv import connectors
+        keep = ("service", "server", "read_tools", "other_tools", "headless", "account_match", "age_days",
+                "agent_path", "action_policy", "ready_for_agents")
+        conn = {"rows": [{k: r.get(k) for k in keep} for r in connectors.status()],
+                "reader": connectors.reader_status()}
         drafts = [{"run": r["id"], "path": e["data"]["path"]} for r in self.store.runs()
                   for e in self.store.events(r["id"], "live_draft")]
         decisions = []
@@ -236,7 +241,7 @@ class Control:
                                       "candidate": g["candidate"], "inputs": sorted(ev["changed"]),
                                       "evidence": stages._digest(ev)})
         return {"processes": procs.live(), "drafts": drafts, "decisions": decisions,
-                "unlinked": self.store.launches_without_session(), "knowledge": know,
+                "unlinked": self.store.launches_without_session(), "knowledge": know, "connectors": conn,
                 "walls": walls_status(), "engines": {n: {k: e.get(k) for k in ("kind", "data", "model", "tools")}
                                                     for n, e in engs.items()}, "roles": roles}
 

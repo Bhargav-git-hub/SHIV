@@ -12,12 +12,20 @@ type State = {
   processes: { pid: number; run?: string; cmd?: string[]; since?: string }[];
   drafts: { run: string; path: string }[];
   knowledge: Record<string, unknown>; walls: Record<string, unknown>; engines: Record<string, unknown>; roles: Record<string, unknown>;
+  connectors?: { rows: ConnectorRow[]; reader: { generated_at: string | null; stale: boolean } };
 };
 type Args = Record<string, unknown>;
 
 const vscodeLink = (path: string) => "vscode://file" + String(path).split("/").map(encodeURIComponent).join("/");
 
 const useAuth = () => useSyncExternalStore(authStore.subscribe, authStore.get);
+
+type ConnectorRow = {
+  service: string; server: string | null; read_tools?: number; other_tools?: number; headless: string;
+  account_match?: boolean | null; age_days?: number | null; agent_path: string; action_policy?: string;
+  ready_for_agents: boolean;
+};
+const account = (m?: boolean | null) => m === true ? "verified" : m === false ? "mismatch" : "unknown";
 
 export default function Control() {
   const auth = useAuth();
@@ -188,6 +196,22 @@ function Panel() {
     <Table label="Live-run drafts" empty="No drafts." rows={st.drafts} rowKey={d => d.path} cols={[
       { label: "Run", cell: d => <span className="mono">{d.run}</span> },
       { label: "Draft", cell: d => <a href={vscodeLink(d.path)} className="mono">{d.path}</a> },
+    ]} />
+    <h3>Connectors</h3>
+    <p className="muted">Reviewed reads are pre-approved (managed ask and deny rules still apply). Writes, {st.connectors?.rows.find(r => r.action_policy)?.action_policy ?? "–"}. "Ready for agents" is routing guidance.
+      Evidence reader {st.connectors?.reader.generated_at ? "generated " + when(st.connectors.reader.generated_at) : "not generated"}
+      {st.connectors?.reader.stale ? " (stale: run probe, agent check and install-reader)" : ""}.</p>
+    <Table label="Connectors" empty="No connectors listed." rows={st.connectors?.rows ?? []}
+      rowKey={r => r.service + (r.server ?? "")} cols={[
+      { label: "Service", cell: r => r.service },
+      { label: "Connector", cell: r => <span className="mono">{r.server ?? "–"}</span> },
+      { label: "Reads", cell: r => r.read_tools ?? "–" },
+      { label: "Other tools (ask)", cell: r => r.other_tools ?? "–" },
+      { label: "Headless check", cell: r => r.headless + (r.age_days != null ? ` (${r.age_days} d)` : "") },
+      { label: "Account", cell: r => r.server ? account(r.account_match) : "–" },
+      { label: "Agent path", cell: r => r.agent_path },
+      { label: "Ready for agents", cell: r => <Badge label={r.ready_for_agents ? "ready" : "not ready"}
+        kind={r.ready_for_agents ? "good" : "warning"} /> },
     ]} />
     <h3>System</h3>
     <div className="grid2"><KvCard title="Knowledge pack" obj={st.knowledge} /><KvCard title="Walls" obj={st.walls} />
