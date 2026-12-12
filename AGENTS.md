@@ -140,3 +140,15 @@
   within one `case_rev`. `planted.patch` may also carry a change that is not a defect, such as making
   a test runnable in the trial sandbox. A criterion the scorer cannot judge goes into `case.json`
   before any run and is judged by hand, by Claude and Codex separately.
+- A smoke-test run that only calls `shiv.runner stage` (which records gates and drafts but never
+  advances a run) remains `active` and keeps appearing in the resume brief. The runner CLI has no
+  close command: pause, close or cancel in the monitor's Control tab. From a script, POST JSON with
+  `X-Shiv-Token` and an `Origin` matching `http://<Host>` on every request: `/api/control/signin`
+  with `{"code": ...}` returns a session cookie and a `csrf` value; send both with
+  `/api/control/act/close` and `{"run": ...}`, then `/api/control/signout`
+  (`shiv/monitor/server.py` `do_POST`).
+- The monitor: one started as a background task of a Claude session ends with that session. A
+  lasting one is started from the owner's terminal: `nohup python3 -m shiv.monitor.server --port
+  8765 > ~/.shiv/monitor.out 2>&1 < /dev/null &` (link and sign-in code in that file). If port 8765
+  is taken, check that the listener is OpenShiv's monitor (`lsof -nP -iTCP:8765 -sTCP:LISTEN`, then
+  `ps -o command -p PID`) before using it; never stop a process you did not start.
