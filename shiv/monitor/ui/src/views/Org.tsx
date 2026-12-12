@@ -1,4 +1,5 @@
-// Org chart: OpenShiv's own org only (owner, Shiv as CEO, directors, managers, engineers).
+// Org chart: OpenShiv's own org only (owner, Shiv as CEO, directors, managers, engineers, and the
+// subagents of Shiv's own sessions that no assignment links to).
 // Status, live work and sign-offs come from /api/org; the chart redraws when the server says the
 // data changed, and again when a status is due to change (next_change).
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -12,6 +13,7 @@ type Executor = {
   kind: string; id: string; status: string; reason: string; model?: string; started?: string; ended?: string;
   duration_s?: number; output_tokens?: number; budget_tokens?: number; tokens?: number; tool_calls?: number;
   limit_s?: number; stage?: string; verdict?: string; live?: Live; last_activity?: string | null;
+  session?: string; role?: string | null; description?: string | null; // Shiv session agents only
 };
 type Gate = {
   run?: string; stage: string; verdict: string; by_role?: string; by_task?: string; actor_role?: string;
@@ -31,11 +33,12 @@ type Director = {
 };
 type Run = { id: string; title: string; state: string; stage: string };
 type OrgData = {
-  basis: string; scope: string; generated: string; working_seconds: number; next_change: string | null;
+  basis: string; scope: string; generated: string; working_seconds: number; session_window_seconds: number;
+  next_change: string | null;
   ceo: {
     name: string; title: string; status: string; reason: string; team_status: string; last_activity: string | null;
     assignments: Assignment[]; runs: Run[]; owner_actions: { run: string; task: string | null; kind: string; ts: string }[];
-    counts: Record<string, number>;
+    counts: Record<string, number>; sessions: Executor[]; session_agents: Executor[];
   };
   directors: Director[]; agents: Assignment[]; unattributed: Gate[];
 };
@@ -57,7 +60,8 @@ const MEANING: [string, string][] = [
 ];
 const W = 248, H = 128, GX = 28, GY = 64;
 
-type Pick = { kind: "owner" } | { kind: "ceo" } | { kind: "director"; id: string } | { kind: "agent"; id: string };
+type Pick = { kind: "owner" } | { kind: "ceo" } | { kind: "director"; id: string } | { kind: "agent"; id: string }
+  | { kind: "session"; id: string };
 type Card = {
   key: string; pick: Pick; cls: string; who: string; what: string; status: string; now: string;
   chips: ReactNode[]; live: boolean;
@@ -100,6 +104,15 @@ function buildTree(d: OrgData): TreeNode {
       children: kids(dir.id, dir.id),
     };
   });
+  const sessionAgents = d.ceo.session_agents.map(e => ({
+    card: {
+      key: "sa:" + e.id, pick: { kind: "session", id: "sa:" + e.id } as Pick, cls: statusClass(e.status),
+      who: e.description || "Session agent", what: "Session agent · " + (e.role || "unknown") + " · session " + e.session,
+      status: e.status, now: e.live && e.status === "working" ? (e.live.open ? "in " : "last: ") + e.live.tool : e.reason,
+      chips: [<Badge key="s" label={e.status} />], live: e.status === "working",
+    },
+    children: [],
+  }));
   const ceo = d.ceo;
   const active = ceo.runs.filter(r => r.state === "active" || r.state === "paused");
   return {
@@ -116,7 +129,7 @@ function buildTree(d: OrgData): TreeNode {
         chips: [<Badge key="s" label={ceo.status} />, ...teamChip(ceo.status, ceo.team_status)],
         live: ["working", "running"].includes(ceo.status),
       },
-      children: directors,
+      children: [...directors, ...sessionAgents],
     }],
   };
 }
@@ -286,7 +299,8 @@ function Drawer({ data, pick, onPick, onClose }: { data: OrgData; pick: Pick; on
   const head = useRef<HTMLHeadingElement>(null);
   const key = pick.kind === "owner" || pick.kind === "ceo" ? pick.kind : pick.id;
   const byId = Object.fromEntries(data.agents.map(a => [a.id, a]));
-  const missing = pick.kind === "agent" && !byId[pick.id];
+  const sa = pick.kind === "session" ? data.ceo.session_agents.find(e => "sa:" + e.id === pick.id) : undefined;
+  const missing = (pick.kind === "agent" && !byId[pick.id]) || (pick.kind === "session" && !sa);
   // Focus the heading on open, and again when a live update removes what had focus inside.
   useEffect(() => { head.current?.focus(); }, [key, missing]);
   let title = "", body: ReactNode = null;
@@ -307,6 +321,14 @@ function Drawer({ data, pick, onPick, onClose }: { data: OrgData; pick: Pick; on
       <Kv rows={[["Status", <><Badge label={c.status} /> <span className="small">{c.reason}</span></>],
         ["Team", <><Badge label={c.team_status} /> {countChipsInline(c.counts)}</>],
         ["Last action", c.last_activity ? ago(c.last_activity, now) + " (" + when(c.last_activity) + ")" : "–"]]} />
+      <h3>Live Shiv sessions</h3>
+      {c.sessions.length ? c.sessions.map(e => <ExecutorCard key={e.id} e={e} now={now} />)
+        : <p className="muted small">No Shiv session active in the last {dur(data.session_window_seconds)}.</p>}
+      <h3>Session agents ({c.session_agents.length})</h3>
+      {c.session_agents.length ? <ul className="list-plain small">{c.session_agents.map(e => <li key={e.id}>
+        <button type="button" className="linkish" onClick={() => onPick({ kind: "session", id: "sa:" + e.id })}>{e.description || e.id}</button>
+        {" "}<Badge label={e.status} /> <span className="muted">{e.role} · session {e.session}</span></li>)}</ul>
+        : <p className="muted small">No subagent of a live Shiv session outside the assignments.</p>}
       <h3>Runs in view</h3>
       {c.runs.length ? <ul className="list-plain small">{c.runs.map(r =>
         <li key={r.id}><Badge label={r.state} /> {r.title} · stage <b>{r.stage}</b> <span className="mono muted">{r.id}</span></li>)}</ul>
@@ -337,6 +359,13 @@ function Drawer({ data, pick, onPick, onClose }: { data: OrgData; pick: Pick; on
         {" "}<Badge label={a.status} /> <span className="muted">{a.rank}</span></li>)}</ul>
         : <p className="muted small">Works alone in this view.</p>}
     </>;
+  } else if (pick.kind === "session") {
+    title = sa ? sa.description || "Session agent" : "No longer in this view";
+    body = sa ? <>
+      <Kv rows={[["Agent type", sa.role || "–"], ["Shiv session", <span className="mono">{sa.session}</span>],
+        ["Reports to", "Shiv (CEO); not linked to an assignment"]]} />
+      <ExecutorCard e={sa} now={now} />
+    </> : <p className="small">This session agent is no longer active in a live Shiv session.</p>;
   } else if (byId[pick.id]) {
     const a = byId[pick.id];
     title = a.title;
@@ -397,7 +426,7 @@ function AssignmentCard({ a, now, byId, onPick, open }:
 }
 
 function ExecutorCard({ e, now }: { e: Executor; now: number }) {
-  const tokens = e.kind === "Claude subagent" ? e.budget_tokens : e.tokens;
+  const tokens = e.budget_tokens !== undefined ? e.budget_tokens : e.tokens; // Claude transcripts carry budget_tokens
   return <div className="ex">
     <div className="top-line"><Badge label={e.status} /><b>{e.kind}</b>{e.model ? <span className="small muted">{e.model.replace("claude-", "")}</span> : null}
       <span className="mono muted small">{e.id}</span></div>

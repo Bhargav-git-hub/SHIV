@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 import urllib.error
+from unittest import mock
 import urllib.request
 from http.server import ThreadingHTTPServer
 from datetime import datetime
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from shiv.monitor import org, server
 from shiv.runner.store import OWNER_ACTOR, Store
+from shiv.telemetry.collect import collect
 from tests import loopback, outside_sandbox
 
 AGENT_COLS = "id, session, kind, description, model, started, ended, finished, transcript, tool_calls, " \
@@ -264,6 +266,128 @@ class Revision(OrgBase):
         self.assertNotEqual(r1, r2)
         self.s.put_gate(self.run, "plan", "pass", self.ceo, "orchestrator", None, "manual", {})
         self.assertNotEqual(r2, org.revision(self.db, max_age=0))
+
+
+
+SID = "1a2b3c4d-0000-4000-8000-000000000001"
+PLANTED = [{"type": "summary", "summary": "TITLE-SECRET"},
+           {"type": "user", "timestamp": "2026-12-11T17:00:01Z", "message": {"content": "TEXT-SECRET in a prompt"}},
+           {"type": "assistant", "timestamp": "2026-12-11T17:00:02Z",
+            "message": {"id": "m1", "model": "claude-opus-5-5", "usage": {"output_tokens": 7},
+                        "content": [{"type": "text", "text": "TEXT-SECRET in a reply"},
+                                    {"type": "tool_use", "id": "t9", "name": "Bash",
+                                     "input": {"command": "echo INPUT-SECRET"}}]}}]
+
+
+class ShivSessions(OrgBase):
+    """Shiv sessions: main transcripts in the projects folder named after the (injected) checkout."""
+    def setUp(self):
+        super().setUp()
+        self.checkout = self.dir / "work" / "Open.Shiv"
+        patch = mock.patch.object(org, "CHECKOUT", self.checkout)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.projects = self.dir / "projects"
+        self.home = self.projects / org.project_folder(self.checkout)
+
+    def write(self, path, records, age):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+        t = time.time() - age
+        os.utime(path, (t, t))
+        return path
+
+    def main(self, age, folder=None, sid=SID):
+        return self.write((folder or self.home) / (sid + ".jsonl"), PLANTED, age)
+
+    def sub(self, aid, age, finished, folder=None, under=""):
+        path = self.write((folder or self.home) / SID / "subagents" / under / ("agent-%s.jsonl" % aid), PLANTED, age)
+        path.with_name("agent-%s.meta.json" % aid).write_text(json.dumps(
+            {"agentType": "shiv-coder", "description": "check the suite", "finished": finished}))
+
+    def collected(self, now=None, scope="all"):
+        collect(str(self.projects), self.db)
+        return self.view(scope, now)
+
+    def test_project_folder_matches_claude_code(self):
+        self.assertEqual(org.project_folder("/Users/a.b/SHIV"), "-Users-a-b-SHIV")
+
+    def test_ceo_works_from_a_recent_session_then_quiet_then_offline(self):
+        self.s.set_task_state(self.ceo, "done", actor="runner")  # no assignment keeps the CEO busy
+        self.main(age=30)
+        v = self.collected()
+        self.assertEqual(v["ceo"]["status"], "working")
+        self.assertRegex(v["ceo"]["reason"], r"^Shiv session 1a2b3c4d active \d+s ago; last tool Bash$")
+        s = v["ceo"]["sessions"][0]
+        self.assertEqual((s["id"], s["kind"], s["live"]["tool"], s["live"]["open"], s["tool_calls"], s["model"],
+                          s["output_tokens"]), ("1a2b3c4d", "Shiv session", "Bash", True, 1, "claude-opus-5-5", 7))
+        later = self.view(now=time.time() + org.WORKING_S)
+        self.assertEqual((later["ceo"]["status"], later["ceo"]["sessions"][0]["status"]), ("quiet", "quiet"))
+        gone = self.view(now=time.time() + org.SESSION_WINDOW_S)
+        self.assertEqual((gone["ceo"]["status"], gone["ceo"]["sessions"]), ("offline", []))
+
+    def test_other_project_folders_never_appear(self):
+        other = self.projects / org.project_folder(self.dir / "elsewhere")
+        self.main(age=5, folder=other)
+        self.sub("x1", age=5, finished=False, folder=other)
+        v = self.collected()
+        self.assertEqual((v["ceo"]["sessions"], v["ceo"]["session_agents"]), ([], []))
+        self.assertNotEqual(v["ceo"]["status"], "working")
+
+    def test_unlinked_subagents_are_session_agents_and_linked_ones_are_not_listed_twice(self):
+        self.main(age=5)
+        self.sub("live", age=5, finished=False)
+        self.sub("old-open", age=org.SESSION_WINDOW_S + 60, finished=False)
+        self.sub("old-done", age=org.SESSION_WINDOW_S + 60, finished=True)
+        self.sub("lnk", age=5, finished=False)
+        t = self.task("coder", "build")
+        collect(str(self.projects), self.db)
+        self.s.set_task_state(t, "launched", actor="orchestrator", data={"agent_id": "lnk", "session": SID})
+        v = self.view()
+        got = {a["id"]: a for a in v["ceo"]["session_agents"]}
+        self.assertEqual(set(got), {SID + "/live", SID + "/old-open"})
+        a = got[SID + "/live"]
+        self.assertEqual((a["kind"], a["session"], a["role"], a["description"], a["status"]),
+                         ("Shiv session agent", "1a2b3c4d", "shiv-coder", "check the suite", "working"))
+        self.assertEqual(got[SID + "/old-open"]["status"], "quiet")
+        self.assertEqual([e["id"] for e in self.agent(v, t)["executors"]], [SID + "/lnk"])
+
+    def test_a_deleted_transcript_is_not_listed(self):
+        path = self.main(age=5)
+        collect(str(self.projects), self.db)
+        path.unlink()
+        self.assertEqual(self.view()["ceo"]["sessions"], [])
+
+    def test_workflow_agents_one_level_down_are_session_agents(self):
+        self.main(age=5)
+        self.sub("wf1", age=5, finished=False, under="workflows/wf_run-1")
+        v = self.collected()
+        self.assertEqual([a["id"] for a in v["ceo"]["session_agents"]], [SID + "/wf1"])
+
+    def test_a_launch_recorded_without_its_session_is_listed_once_as_pending(self):
+        self.main(age=5)
+        self.sub("nosess", age=5, finished=False)
+        t = self.task("coder", "build")
+        collect(str(self.projects), self.db)
+        self.s.set_task_state(t, "launched", actor="orchestrator", data={"agent_id": "nosess"})
+        v = self.view()
+        self.assertEqual(v["ceo"]["session_agents"], [])
+        self.assertEqual([e["id"] for e in self.agent(v, t)["executors"]], ["%s:nosess" % t])
+
+    def test_revision_moves_when_a_live_session_transcript_is_written(self):
+        path = self.main(age=60)
+        collect(str(self.projects), self.db)
+        r1 = org.revision(self.db, max_age=0)
+        os.utime(path, None)
+        self.assertNotEqual(r1, org.revision(self.db, max_age=0))
+
+    def test_no_tool_input_message_text_or_title_leaks(self):
+        self.main(age=5)
+        self.sub("live", age=5, finished=False)
+        text = json.dumps(self.collected())
+        self.assertIn("Shiv session agent", text)
+        for word in ("INPUT-SECRET", "TEXT-SECRET", "TITLE-SECRET", "echo"):
+            self.assertNotIn(word, text)
 
 
 @outside_sandbox("a localhost socket", loopback)

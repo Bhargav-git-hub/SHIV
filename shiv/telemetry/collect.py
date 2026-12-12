@@ -181,7 +181,8 @@ def discover(projects_dir, config=None):
         for main in sorted(project.glob("*.jsonl")):
             session = main.stem
             yield project.name, session, "main", session, main, None
-            for sub in sorted((project / session / "subagents").glob("agent-*.jsonl")):
+            # rglob: workflow agents sit one level down, in subagents/workflows/<run>/
+            for sub in sorted((project / session / "subagents").rglob("agent-*.jsonl")):
                 agent_id = sub.stem[len("agent-"):]
                 meta = sub.with_name(sub.stem + ".meta.json")
                 yield project.name, session, "subagent", agent_id, sub, meta if meta.exists() else None

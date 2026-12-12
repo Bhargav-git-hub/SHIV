@@ -76,8 +76,13 @@
   `$SHIV_HOME/auto_tools.json` or the ask rules take effect only after the owner runs the installer
   with sudo. When only a test fails on the installer (for example in a sandbox), fix the test. The run tool
   (`mcp__shiv-isolated__run`) must stay on the MCP allowlist.
-- The monitor and the desktop connector show Shiv's own agents only. A Claude subagent counts as
-  Shiv's only through its launch record: `task-state --state launched --agent-id A` stores the
+- The monitor and the desktop connector show Shiv's own agents only. A Shiv session is a Claude
+  Code main session whose working folder is this checkout; telemetry finds it in the projects folder
+  named after the checkout path (`org.project_folder`). The org view lists Shiv sessions active in the
+  last 15 minutes under the CEO. Their subagents, workflow agents included, appear there as session
+  agents when no launch links them to a task (or lists them as pending); unfinished ones stay listed
+  for up to 6 h. A session agent is never attributed to a task. A Claude subagent counts toward a
+  task only through its launch record: `task-state --state launched --agent-id A` stores the
   launching session (`--session`, default `CLAUDE_CODE_SESSION_ID`; refused without both), and
   `Store.agent_links()` matches `<session>/<agent id>` exactly. A launch recorded without its session
   stays unlinked until the owner records the session in the monitor's Control tab
