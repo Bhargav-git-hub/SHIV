@@ -10,11 +10,12 @@ import unittest
 from pathlib import Path
 
 from shiv.runner.procs import expected_tests, run_unittest
-from tests import outside_sandbox
+from tests import isolation_incidental, outside_sandbox
 
 
-@outside_sandbox("a nested sandbox")
+@isolation_incidental
 class RunUnittest(unittest.TestCase):
+    @isolation_incidental
     def test_failing_subtest_counts_as_failed_not_missing(self):
         with tempfile.TemporaryDirectory() as wt:
             suite = Path(wt) / "acc"
@@ -47,6 +48,37 @@ class SandboxDetection(unittest.TestCase):
                            env={"PATH": "%s:/usr/bin:/bin" % Path(sys.executable).parent})
         self.assertEqual((res["exit"], res["problems"]), (0, []), res["output"])
         self.assertEqual(res["output"].strip().splitlines()[-1:], ["True"], res["output"])
+
+
+class IsolationIncidental(unittest.TestCase):
+    def test_only_marked_tests_run_unwrapped_and_only_inside_a_sandbox(self):
+        import tests
+        from unittest import mock
+        from shiv.runner import procs
+        wrap = mock.Mock(side_effect=lambda cmd, *a, **k: ["wrapped"] + list(cmd))  # no real sandbox here
+        for inside in (True, False):
+            seen = []
+
+            class Probe(unittest.TestCase):
+                def setUp(self):
+                    seen.append((self._testMethodName, procs.isolate(["x"], [])))
+
+                @tests.isolation_incidental
+                def test_marked(self):
+                    seen.append(("in test_marked", procs.isolate(["x"], [])))
+
+                def test_unmarked(self):
+                    seen.append(("in test_unmarked", procs.isolate(["x"], [])))
+            with mock.patch.object(tests, "INSIDE_SANDBOX", inside), \
+                    mock.patch.object(procs, "qualified", lambda: True), mock.patch.object(procs, "_wrap", wrap):
+                probe = tests.isolation_incidental(Probe)
+                result = unittest.TestResult()
+                unittest.TestSuite([probe("test_marked"), probe("test_unmarked")]).run(result)
+            self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+            marked = ["x"] if inside else ["wrapped", "x"]
+            self.assertEqual(seen, [("test_marked", marked), ("in test_marked", marked),
+                                    ("test_unmarked", ["wrapped", "x"]), ("in test_unmarked", ["wrapped", "x"])],
+                             "inside=%s" % inside)
 
 
 if __name__ == "__main__":

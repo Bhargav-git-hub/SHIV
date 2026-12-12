@@ -18,7 +18,7 @@ from unittest import mock
 
 from shiv import knowledge, setup as shiv_setup, vscode
 from shiv.runner import stages
-from tests import outside_sandbox
+from tests import isolation_incidental
 
 
 GUARD = Path(shiv_setup.__file__).resolve().parents[1] / "scripts" / "check_clean.py"
@@ -38,6 +38,7 @@ class TemporaryFiles(unittest.TestCase):
         return path
 
 
+@isolation_incidental
 class GitTests(TemporaryFiles):
     def setUp(self):
         super().setUp()
@@ -113,7 +114,7 @@ class GitTests(TemporaryFiles):
             f"{clean_tip} refs/heads/release",
         )
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_worktree_uses_base_and_refuses_dirty_removal(self):
         base = self.commit_file("README.md", "Base\n")
         self.commit_file("README.md", "Later tip\n")

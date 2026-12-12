@@ -18,7 +18,7 @@ from shiv.adapter import AdapterError, in_scope, load
 from shiv.runner import stages
 from shiv.runner.procs import extract_tree
 from shiv.runner.store import Store
-from tests import outside_sandbox
+from tests import isolation_incidental, outside_sandbox
 
 
 SMOKE = textwrap.dedent("""\
@@ -47,8 +47,8 @@ REPLAYER = textwrap.dedent("""\
 """)
 
 
-@outside_sandbox("a nested sandbox")
 @unittest.skipUnless(sys.platform == "darwin", "requires the macOS isolation backend")
+@isolation_incidental
 class AdapterSpecTests(unittest.TestCase):
     one = "app/fixtures/one"
     two = "app/fixtures/two"
@@ -185,6 +185,7 @@ class AdapterSpecTests(unittest.TestCase):
     def integrate(self, candidate):
         stages.integrate_check(self.store, self.run, self.adapter, candidate, ["app"])
 
+    @isolation_incidental
     def test_adapter_validation(self):
         self.assertEqual(self.adapter["base_sha"], self.base)
         self.assertTrue(in_scope("app/parser/record.py", ["app/parser"]))
@@ -219,6 +220,7 @@ class AdapterSpecTests(unittest.TestCase):
             self.write("UNCOMMITTED.md", "not in the base commit\n")
             rejects(lambda config: config.update(instructions=["UNCOMMITTED.md"]))
 
+    @isolation_incidental
     def test_root_cwd_and_known_placeholders_in_arguments_are_valid(self):
         config = copy.deepcopy(self.config)
         config["suites"] = [{"cwd": ".", "discover": "app/tests"}]
@@ -227,6 +229,7 @@ class AdapterSpecTests(unittest.TestCase):
         )
         self.load_config(config)
 
+    @isolation_incidental
     def test_check_candidate_accepts_base_and_refuses_an_unrelated_commit(self):
         self.assertEqual(stages.check_candidate(self.adapter, self.base), self.base)
         tree_id = self.git("rev-parse", self.base + "^{tree}")
@@ -234,6 +237,7 @@ class AdapterSpecTests(unittest.TestCase):
         with self.assertRaises(stages.StageError):
             stages.check_candidate(self.adapter, unrelated)
 
+    @isolation_incidental
     def test_extract_uses_blobs_without_checkout_filters(self):
         self.git("config", "filter.adapter-spec.smudge", "false")
         self.git("config", "filter.adapter-spec.required", "true")
@@ -243,6 +247,7 @@ class AdapterSpecTests(unittest.TestCase):
         self.assertEqual((destination / "app/raw.txt").read_bytes(), b"recorded blob\n")
         self.assertFalse((destination / ".git").exists())
 
+    @isolation_incidental
     def test_links_are_refused_by_extraction_and_integration(self):
         link = self.repo / "app/link"
         link.symlink_to("raw.txt")
@@ -265,6 +270,7 @@ class AdapterSpecTests(unittest.TestCase):
                 with self.assertRaises(stages.StageError):
                     self.integrate(candidate)
 
+    @outside_sandbox("a nested sandbox")
     def test_offline_uses_candidate_imports_and_isolates_checks(self):
         package = "shiv_adapter_spec_local_package"
         self.write(f"app/{package}/__init__.py", "ANSWER = 42\n")
@@ -311,11 +317,14 @@ class AdapterSpecTests(unittest.TestCase):
         self.assertEqual(result["suites"][0]["ran"], 1)
         self.assertEqual(len(result["checks"]), 1)
 
+    @isolation_incidental
     def test_offline_refuses_package_importable_from_bare_interpreter(self):
         self.config["suites"][0]["package"] = "json"
         result = stages.offline(self.run, self.load_config(), self.base, timeout=30)
         self.assertFalse(result["ok"], result)
+        self.assertIn("json is importable outside the tree", " ".join(result["suites"][0]["problems"]), result)
 
+    @isolation_incidental
     def test_fewer_tests_distinguishes_suites_with_same_cwd(self):
         self.config["suites"].append({"cwd": "app", "discover": "other_tests"})
         adapter = self.load_config()
@@ -327,6 +336,7 @@ class AdapterSpecTests(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertEqual(len(stages.fewer_tests(baseline, result)), 1)
 
+    @isolation_incidental
     def test_replay_freezes_base_inputs_and_reports_candidate_fixture_changes(self):
         self.write(f"{self.one}/value.txt", "edited in candidate\n")
         added = "app/fixtures/added"
@@ -340,6 +350,7 @@ class AdapterSpecTests(unittest.TestCase):
         baseline = self.replay(self.base)
         self.assertEqual(result["input_manifest"], baseline["input_manifest"])
 
+    @isolation_incidental
     def test_replay_keeps_input_ids_aligned_when_globs_overlap(self):
         self.config["stages"][1]["inputs"] = ["app/fixtures/on*/", "app/fixtures/*/"]
         self.adapter = self.load_config()
@@ -354,6 +365,7 @@ class AdapterSpecTests(unittest.TestCase):
         self.assertEqual(result["changed"][self.two]["files"], ["record.json"])
         self.assertEqual(result["changed"][self.two]["json_keys"], {"record.json": ["revision"]})
 
+    @isolation_incidental
     def test_replay_executes_candidate_only_inputs(self):
         added = "app/fixtures/added"
         self.write(f"{added}/value.txt", "bad\n")
@@ -362,6 +374,7 @@ class AdapterSpecTests(unittest.TestCase):
         self.assertIn(added, result["failed"], result)
         self.assertNotIn(added, result["changed"])
 
+    @outside_sandbox("a nested sandbox")
     def test_replay_source_and_frozen_input_are_read_only(self):
         checks = textwrap.dedent("""\
             for path in (Path("replay.py"), fixture / "value.txt"):
@@ -376,6 +389,7 @@ class AdapterSpecTests(unittest.TestCase):
         result = self.replay(self.commit("check sandbox write boundaries"))
         self.assertEqual(result["verdict"], "pass", result)
 
+    @isolation_incidental
     def test_replay_reports_exit_and_bad_expected_outputs_as_failures(self):
         scripts = {
             "nonzero": "raise SystemExit(23)\n",
@@ -393,12 +407,14 @@ class AdapterSpecTests(unittest.TestCase):
                 self.assertEqual(set(result["failed"]), {self.one, self.two})
                 self.assertEqual(result["changed"], {})
 
+    @isolation_incidental
     def test_no_match_is_an_error_even_when_other_globs_match(self):
         self.config["stages"][1]["inputs"].append("app/fixtures/not_a_directory/")
         self.adapter = self.load_config()
         with self.assertRaises(stages.StageError):
             self.replay(self.base)
 
+    @isolation_incidental
     def test_absolute_globs_and_literal_capture_folder(self):
         captures = self.root / "captures"
         capture = captures / "capture[1]"
@@ -420,6 +436,7 @@ class AdapterSpecTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "pass", result)
         self.assertEqual(result["inputs"], 1)
 
+    @isolation_incidental
     def test_base_timeout_can_be_retried(self):
         self.write("app/replay.py", "import time\ntime.sleep(2)\n" + REPLAYER)
         candidate = self.commit("slow but successful replay")
@@ -432,6 +449,7 @@ class AdapterSpecTests(unittest.TestCase):
         retried = self.replay(candidate, timeout=30)
         self.assertEqual(retried["verdict"], "pass", retried)
 
+    @isolation_incidental
     def test_integration_requires_same_candidate_and_ordinary_recorded_gates(self):
         self.write("app/allowed.txt", "candidate change\n")
         candidate = self.commit("in-scope change")
@@ -451,6 +469,7 @@ class AdapterSpecTests(unittest.TestCase):
         self.gate("replay", candidate)
         self.integrate(candidate)
 
+    @isolation_incidental
     def test_replay_acceptance_covers_exact_inputs_and_evidence(self):
         self.write("app/allowed.txt", "candidate change\n")
         candidate = self.commit("in-scope change")
@@ -472,6 +491,7 @@ class AdapterSpecTests(unittest.TestCase):
         self.accept(candidate, [self.two, self.one], replacement)
         self.integrate(candidate)
 
+    @isolation_incidental
     def test_integration_checks_protected_paths_and_both_rename_ends(self):
         for source, target in [
             ("app/protected/keep.txt", "app/moved.txt"),
@@ -488,6 +508,7 @@ class AdapterSpecTests(unittest.TestCase):
                 with self.assertRaises(stages.StageError):
                     self.integrate(candidate)
 
+    @isolation_incidental
     def test_integration_uses_pinned_base_and_refuses_adapter_edits(self):
         self.write("app/allowed.txt", "candidate change\n")
         candidate = self.commit("in-scope change")
@@ -500,6 +521,7 @@ class AdapterSpecTests(unittest.TestCase):
         with self.assertRaises(stages.StageError):
             self.integrate(candidate)
 
+    @isolation_incidental
     def test_live_writes_owner_draft_with_stage_evidence(self):
         evidence = {
             "adapter:offline": {"candidate": self.base, "verdict": "pass"},

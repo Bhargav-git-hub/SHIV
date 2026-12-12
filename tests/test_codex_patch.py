@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from shiv.runner import __main__ as cli, flow, procs, stages, store as store_mod
-from tests import outside_sandbox
+from tests import isolation_incidental
 
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
@@ -26,8 +26,8 @@ def diff(rel, old, new):
     return ("```diff\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-%s\n+%s\n```\n" % (rel, rel, old, new))
 
 
-@outside_sandbox("a nested sandbox")
 @unittest.skipUnless(sys.platform == "darwin", "the isolation backend is macOS-only so far")
+@isolation_incidental
 class CodexPatch(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -80,6 +80,7 @@ class CodexPatch(unittest.TestCase):
     def head(self):
         return self.git("-C", self.wt, "rev-parse", "HEAD")
 
+    @isolation_incidental
     def test_an_in_scope_patch_becomes_a_commit_and_the_files_follow(self):
         before = self.head()
         done = self.patch(diff("lib/demo/a.py", "A = 1", "A = 2"))
@@ -90,6 +91,7 @@ class CodexPatch(unittest.TestCase):
         self.assertEqual(self.git("-C", self.wt, "log", "-1", "--format=%an <%ae>"), "Owner <owner@example.com>")
         self.assertEqual(self.store.events(self.run_id, "codex_patch")[0]["data"]["commit"], done["commit"])
 
+    @isolation_incidental
     def test_refusals_leave_branch_and_files_as_they_were(self):
         cases = {
             "outside the task scope": diff("README.md", "r", "x"),
@@ -120,6 +122,7 @@ class CodexPatch(unittest.TestCase):
             self.assertFalse((Path(self.wt) / "lib/demo/AGENTS.md").exists())
         self.assertEqual(len(self.store.events(self.run_id, "codex_patch_refused")), len(cases))
 
+    @isolation_incidental
     def test_only_the_coder_and_its_own_clean_worktree(self):
         with self.assertRaisesRegex(flow.FlowError, "coder task"):
             self.patch(diff("lib/demo/a.py", "A = 1", "A = 2"), task=self.tester)
@@ -138,6 +141,7 @@ class CodexPatch(unittest.TestCase):
         return ("```diff\ndiff --git a/%s b/%s\nsimilarity index 100%%\nrename from %s\nrename to %s\n```\n"
                 % (old, new, old, new))
 
+    @isolation_incidental
     def test_renames_including_case_only_end_with_the_new_name(self):
         self.patch(self.rename("lib/demo/a.py", "lib/demo/b.py"))
         self.assertEqual(sorted(os.listdir(Path(self.wt) / "lib/demo")), [".gitignore", "b.py", "sub", "tests"])
@@ -145,6 +149,7 @@ class CodexPatch(unittest.TestCase):
         self.assertIn("B.py", os.listdir(Path(self.wt) / "lib/demo"))
         self.assertEqual((Path(self.wt) / "lib/demo/B.py").read_text(), "A = 1\n")
 
+    @isolation_incidental
     def test_files_in_the_way_and_linked_folders_are_refused_or_never_followed(self):
         before = self.head()
         (Path(self.wt) / "lib/demo/out.log").write_text("mine\n")  # ignored, so status is clean
@@ -158,6 +163,7 @@ class CodexPatch(unittest.TestCase):
             self.patch(self.new_file("lib/demo/cache/x.py", "X = 1"))
         self.assertEqual((list(outside.iterdir()), self.head()), ([], before))
 
+    @isolation_incidental
     def test_hidden_edits_case_variants_and_a_moving_branch_are_refused(self):
         target = Path(self.wt) / "lib/demo/a.py"
         self.git("-C", self.wt, "update-index", "--assume-unchanged", "lib/demo/a.py")
@@ -183,6 +189,7 @@ class CodexPatch(unittest.TestCase):
                                                                worktree=self.wt, timeout=60))
         self.assertEqual(target.read_text(), "A = 3\n")
 
+    @isolation_incidental
     def test_a_folder_rename_that_cannot_be_spelled_on_disk_is_undone(self):
         (Path(self.wt) / "lib/demo/sub/keep.log").write_text("ignored\n")  # keeps the old folder alive
         before = self.head()
@@ -192,6 +199,7 @@ class CodexPatch(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(Path(self.wt) / "lib/demo/sub")), ["keep.log", "s.py"])
         self.assertEqual(len(self.store.events(self.run_id, "codex_patch_failed")), 1)
 
+    @isolation_incidental
     def test_a_fifo_at_a_touched_path_is_refused_without_blocking(self):
         target = Path(self.wt) / "lib/demo/a.py"
         self.git("-C", self.wt, "update-index", "--assume-unchanged", "lib/demo/a.py")
@@ -200,6 +208,7 @@ class CodexPatch(unittest.TestCase):
         with self.assertRaisesRegex(stages.StageError, "changed on disk"):
             self.patch(diff("lib/demo/a.py", "A = 1", "A = 2"))
 
+    @isolation_incidental
     def test_promotion_and_journal_failures_are_reported_as_what_they_are(self):
         before = self.head()
         real_copy = stages.shutil.copyfile
@@ -237,6 +246,7 @@ class CodexPatch(unittest.TestCase):
             self.patch(diff("lib/demo/a.py", "A = 1", "A = 2"))
         self.assertEqual(self.head(), before)
 
+    @isolation_incidental
     def test_a_hard_linked_file_is_replaced_not_written_through(self):
         outside = Path(self.tmp.name) / "outside.py"
         outside.write_text("A = 1\n")
@@ -246,6 +256,7 @@ class CodexPatch(unittest.TestCase):
         self.patch(diff("lib/demo/a.py", "A = 1", "A = 2"))
         self.assertEqual((outside.read_text(), target.read_text()), ("A = 1\n", "A = 2\n"))
 
+    @isolation_incidental
     def test_a_refused_patch_leaves_no_objects_and_each_call_has_its_own_folder(self):
         blob = subprocess.run(["git", "hash-object", "--stdin"], input="X = 42\n", capture_output=True,
                               text=True).stdout.strip()
@@ -258,6 +269,7 @@ class CodexPatch(unittest.TestCase):
         done = self.store.events(self.run_id, "codex_patch")[0]["data"]
         self.assertEqual(json.loads((Path(done["dir"]) / "journal.json").read_text())["state"], "done")
 
+    @isolation_incidental
     def test_a_failed_file_write_is_undone_and_a_failed_undo_says_so(self):
         before = self.head()
         real = stages.write_paths

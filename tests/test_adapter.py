@@ -16,7 +16,7 @@ from unittest import mock
 from shiv import adapter as adapters
 from shiv.runner import stages, store as store_mod
 from shiv.runner.procs import extract_tree
-from tests import outside_sandbox
+from tests import isolation_incidental, outside_sandbox
 
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
@@ -41,6 +41,7 @@ FILES = {
 
 
 @unittest.skipUnless(sys.platform == "darwin", "the isolation backend is macOS-only so far")
+@isolation_incidental
 class Adapter(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -91,13 +92,13 @@ class Adapter(unittest.TestCase):
         return adapters.load(f)
 
     # -- the file -------------------------------------------------------------------------------
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_load_resolves_base_and_keeps_folder_globs(self):
         a = self.load()
         self.assertEqual(a["base_sha"], self.base)
         self.assertEqual(a["stages"][1]["inputs"], ["lib/demo/tests/fixtures/*/"])
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_refusals(self):
         stage0 = dict(self.spec["stages"][1])
         bad_cmd = dict(stage0, command=["{python}", "{input}", "{out}", "{cmd}"])
@@ -138,7 +139,7 @@ class Adapter(unittest.TestCase):
             "    def test_w(self):\n        Path(__file__).with_name('x.txt').write_text('x')\n")})
         self.assertFalse(stages.offline("r", a, writer, 60)["ok"])  # the sandbox refuses the write
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_fewer_tests_than_base(self):
         a = self.load()
         cand = self.commit("drop a test", {"lib/demo/tests/test_demo.py": FILES["lib/demo/tests/test_demo.py"]
@@ -147,7 +148,7 @@ class Adapter(unittest.TestCase):
         self.assertEqual(len(lost), 1)
 
     # -- replay ---------------------------------------------------------------------------------
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_replay_pass_changed_and_fail(self):
         a = self.load()
         st = a["stages"][1]
@@ -162,7 +163,7 @@ class Adapter(unittest.TestCase):
                                       "(Path(sys.argv[3]) / 'result.json').write_text('')\n"})
         self.assertEqual(stages.replay("r", a, st, empty, 60)["verdict"], "fail")
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_fixture_edit_is_reported_and_inputs_stay_frozen(self):
         a = self.load()
         cand = self.commit("edit fixture", {"lib/demo/tests/fixtures/a/in.txt": "5 5\n"})
@@ -170,7 +171,7 @@ class Adapter(unittest.TestCase):
         self.assertEqual(res["verdict"], "pass")  # both sides ran the base copy of the inputs
         self.assertEqual(res["fixtures"]["edited"], ["lib/demo/tests/fixtures/a"])
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_project_module_named_unittest_cannot_replace_the_runner(self):
         a = self.load()
         fake = self.commit("shadow", {"lib/demo/unittest.py": "print('Ran 99 tests')\nprint()\nprint('OK')\n"})
@@ -214,7 +215,7 @@ class Adapter(unittest.TestCase):
         self.store.put_gate(run, "adapter:" + name, verdict, "t", "coder", cand, "runner", ev)
         return ev
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_integrate_check(self):
         a = self.load()
         run = self.store.new_run("t", self.tmp.name, 0, 0)
@@ -238,7 +239,7 @@ class Adapter(unittest.TestCase):
                 with self.assertRaisesRegex(stages.StageError, "protected|outside"):
                     stages.integrate_check(self.store, run, a, cand, ["lib/demo"])
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_candidate_must_descend_from_base(self):
         a = self.load()
         self.git("checkout", "-q", "--orphan", "other")
@@ -246,7 +247,7 @@ class Adapter(unittest.TestCase):
         with self.assertRaisesRegex(stages.StageError, "descend"):
             stages.check_candidate(a, other)
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_live_stage_only_writes_a_draft(self):
         a = self.load()
         path = stages.live_draft("r", a, a["stages"][2], self.base, {})

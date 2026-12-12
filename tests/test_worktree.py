@@ -14,12 +14,13 @@ from pathlib import Path
 from shiv import vscode
 from shiv.runner import stages
 from shiv.runner.store import Store
-from tests import outside_sandbox
+from tests import isolation_incidental, outside_sandbox
 
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
 
 
+@isolation_incidental
 class Worktrees(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -56,7 +57,7 @@ class Worktrees(unittest.TestCase):
         with self.assertRaises(stages.StageError):
             stages.make_worktree(self.ad, "shiv/task-2", "t1")
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_removal_keeps_uncommitted_edits(self):
         wt = stages.make_worktree(self.ad, "shiv/task-3", "t1")
         (Path(wt["path"]) / "a.txt").write_text("owner edit\n")

@@ -40,6 +40,32 @@ def outside_sandbox(needs, works=None):
                            "needs %s, which a sandbox refuses" % needs)
 
 
+def isolation_incidental(obj):
+    """Opt in a test whose assertions do not depend on Shiv's own sandbox: put it on the test method
+    and on its class. Inside a sandbox, which refuses a nested one, the marked tests then run isolated
+    commands unwrapped, still confined by the outer sandbox; the class part starts this before setUp,
+    which some classes use to run isolated commands. Unmarked tests, and every test outside a
+    sandbox, are unchanged."""
+    if not isinstance(obj, type):
+        obj.isolation_incidental = True
+        return obj
+    if not INSIDE_SANDBOX:
+        return obj
+    from unittest import mock
+    from shiv.runner import procs
+    set_up = obj.setUp
+
+    def setUp(self):
+        if getattr(getattr(self, self._testMethodName), "isolation_incidental", False):
+            for p in (mock.patch.object(procs, "qualified", lambda: True),
+                      mock.patch.object(procs, "_wrap", lambda cmd, *a, **k: list(cmd))):
+                p.start()
+                self.addCleanup(p.stop)
+        set_up(self)
+    obj.setUp = setUp
+    return obj
+
+
 def loopback():
     try:
         with socket.socket() as srv, socket.socket() as client:

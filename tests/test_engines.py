@@ -13,10 +13,11 @@ from pathlib import Path
 from unittest import mock
 
 from shiv import engines
-from tests import outside_sandbox
+from tests import isolation_incidental
 
 
 @unittest.skipUnless(sys.platform == "darwin", "the isolation backend under test is macOS")
+@isolation_incidental
 class Engines(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -35,9 +36,11 @@ class Engines(unittest.TestCase):
         self.addCleanup(p.stop)
         self.root = root
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_local_command_engine_runs_isolated_and_returns_text(self):
-        res = engines.run("validator", self.defn, "PACKET", self.root, engine="local", needs_tools=False)
+        with mock.patch.object(engines, "isolate", wraps=engines.isolate) as isolate:
+            res = engines.run("validator", self.defn, "PACKET", self.root, engine="local", needs_tools=False)
+        self.assertEqual(isolate.call_count, 1)  # the command went through the isolation backend
         self.assertTrue(res["ok"], res)
         self.assertEqual(engines.json_answer(res["text"]), {"verdict": "pass", "definition": "shiv-x/1"})
         self.assertIsNone(res["usage"])  # unknown, not zero
@@ -46,7 +49,7 @@ class Engines(unittest.TestCase):
         with self.assertRaisesRegex(engines.EngineError, "not cleared"):
             engines.run("validator", self.defn, "PACKET", self.root, engine="remote")
 
-    @outside_sandbox("a nested sandbox")
+    @isolation_incidental
     def test_public_work_may_use_it(self):
         self.assertTrue(engines.run("validator", self.defn, "x", self.root, engine="remote", company=False, needs_tools=False)["ok"])
 
