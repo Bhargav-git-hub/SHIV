@@ -21,7 +21,10 @@
 - Unit tests: `python3 -m unittest discover -s tests -t . -v` (and `-s tests` without `-t`; both
   must pass). Every test module starts with the runtime header, which points `SHIV_HOME` at a fresh
   throwaway folder kept in interpreter state, so no test can touch the real `~/.shiv`. Keep it on
-  new test modules.
+  new test modules. Inside a sandbox (an engine's `run` tool, Claude Code's sandboxed shell) the
+  tests marked `@outside_sandbox` skip, with the reason in the output, so a pass there does not cover
+  them. Before committing any change, also run the suite on macOS outside a sandbox, where nothing
+  skips.
 - Setup, export and the support matrix: `docs/SETUP.md` (`shiv/setup.py`). Engines (`shiv/engines.py`)
   run roles on Claude Code, Codex or a command-line model; project code runs only through
   `procs.isolate` or `shiv/isolated.py`, after the backend's self-test. Knowledge pack:

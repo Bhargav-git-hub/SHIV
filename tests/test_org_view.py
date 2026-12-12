@@ -14,6 +14,7 @@ from pathlib import Path
 
 from shiv.monitor import org, server
 from shiv.runner.store import OWNER_ACTOR, Store
+from tests import loopback, outside_sandbox
 
 AGENT_COLS = "id, session, kind, description, model, started, ended, finished, transcript, tool_calls, " \
              "input_tokens, output_tokens, cache_creation_tokens, file_mtime, collected_at"
@@ -265,6 +266,7 @@ class Revision(OrgBase):
         self.assertNotEqual(r2, org.revision(self.db, max_age=0))
 
 
+@outside_sandbox("a localhost socket", loopback)
 class Routes(OrgBase):
     def setUp(self):
         super().setUp()

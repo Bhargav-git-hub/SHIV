@@ -22,8 +22,10 @@ from unittest import mock
 
 from shiv.monitor import control, server
 from shiv.runner import flow, procs, stages
+from tests import loopback, outside_sandbox, ps_runs
 
 
+@outside_sandbox("a localhost socket", loopback)
 class ControlTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -219,6 +221,7 @@ class RunnerTests(unittest.TestCase):
             flow.check_can_launch(store, "r")
             budget.assert_called_once_with(store, "r")
 
+    @outside_sandbox("ps", ps_runs)
     @unittest.skipUnless(hasattr(os, "killpg"), "requires Unix process groups")
     def test_stop_terminates_the_group_after_the_leader_exits(self):
         descendant = (

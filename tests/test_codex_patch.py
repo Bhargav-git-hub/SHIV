@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from shiv.runner import __main__ as cli, flow, procs, stages, store as store_mod
+from tests import outside_sandbox
 
 ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com",
            GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
@@ -25,6 +26,7 @@ def diff(rel, old, new):
     return ("```diff\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-%s\n+%s\n```\n" % (rel, rel, old, new))
 
 
+@outside_sandbox("a nested sandbox")
 @unittest.skipUnless(sys.platform == "darwin", "the isolation backend is macOS-only so far")
 class CodexPatch(unittest.TestCase):
     def setUp(self):

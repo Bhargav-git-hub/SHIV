@@ -3,12 +3,14 @@ import sys as _sys
 if not hasattr(_sys, "_shiv_test_home"):  # one fresh runtime per interpreter; nothing inherited can preset it
     _sys._shiv_test_home = _tempfile.mkdtemp(prefix="shiv-test-home-")
 _os.environ["SHIV_HOME"] = _sys._shiv_test_home
+import getpass
 import json
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from tests import directory_services, outside_sandbox
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "install_walls.sh"
 
@@ -25,10 +27,11 @@ class InstallWallsDryRun(unittest.TestCase):
         (shiv / "tool_policy.json").write_text(json.dumps({"hardware_commands": {"benchtool": ["exec"]}}))
         (shiv / "ask_rules.json").write_text(json.dumps(["Bash(git push *)"]))
         env = dict(os.environ, SHIV_HOME=str(shiv), TMPDIR=self.tmp.name,
-                   SHIV_REPO=str(SCRIPT.parents[1]))
+                   SHIV_REPO=str(SCRIPT.parents[1]), USER=getpass.getuser())  # the script reads USER
         return subprocess.run(["bash", str(SCRIPT), *(args or ("--dry-run",))], capture_output=True,
                               text=True, env=env)
 
+    @outside_sandbox("Directory Services (dscl)", directory_services)
     def test_dry_run_writes_wall_and_managed_settings(self):
         r = self.run_dry(["mcp__s__jira_search"])
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -169,11 +172,13 @@ class InstallWallsDryRun(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0, bad)
             self.assertIn("remote_commands", r.stderr + r.stdout)
 
+    @outside_sandbox("Directory Services (dscl)", directory_services)
     def test_invalid_allowlist_refused(self):
         r = self.run_dry({"mcp__s__teams_send_chat_message": False})
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("refusing", r.stderr + r.stdout)
 
+    @outside_sandbox("Directory Services (dscl)", directory_services)
     def test_preview_escapes_control_characters(self):
         import shutil
         repo = Path(self.tmp.name) / "repo"
@@ -185,7 +190,8 @@ class InstallWallsDryRun(unittest.TestCase):
         (shiv / "auto_tools.json").write_text(json.dumps(["mcp__s__jira_search"]))
         (shiv / "tool_policy.json").write_text(json.dumps({"hardware_commands": {"benchtool": ["exec"]}}))
         (shiv / "ask_rules.json").write_text(json.dumps(["Bash(git push *)"]))
-        env = dict(os.environ, SHIV_HOME=str(shiv), TMPDIR=self.tmp.name, SHIV_REPO=str(repo))
+        env = dict(os.environ, SHIV_HOME=str(shiv), TMPDIR=self.tmp.name, SHIV_REPO=str(repo),
+                   USER=getpass.getuser())
         r = subprocess.run(["bash", str(SCRIPT), "--dry-run"], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("\x1b", r.stdout)

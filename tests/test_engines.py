@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from shiv import engines
+from tests import outside_sandbox
 
 
 @unittest.skipUnless(sys.platform == "darwin", "the isolation backend under test is macOS")
@@ -34,6 +35,7 @@ class Engines(unittest.TestCase):
         self.addCleanup(p.stop)
         self.root = root
 
+    @outside_sandbox("a nested sandbox")
     def test_local_command_engine_runs_isolated_and_returns_text(self):
         res = engines.run("validator", self.defn, "PACKET", self.root, engine="local", needs_tools=False)
         self.assertTrue(res["ok"], res)
@@ -44,6 +46,7 @@ class Engines(unittest.TestCase):
         with self.assertRaisesRegex(engines.EngineError, "not cleared"):
             engines.run("validator", self.defn, "PACKET", self.root, engine="remote")
 
+    @outside_sandbox("a nested sandbox")
     def test_public_work_may_use_it(self):
         self.assertTrue(engines.run("validator", self.defn, "x", self.root, engine="remote", company=False, needs_tools=False)["ok"])
 

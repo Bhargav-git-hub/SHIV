@@ -21,6 +21,7 @@ from shiv.monitor import roster as sa
 from shiv.runner import __main__ as runner
 from shiv.runner.store import Store
 from shiv.telemetry import collect
+from tests import loopback, outside_sandbox
 
 
 class ShivOnly(unittest.TestCase):
@@ -179,6 +180,7 @@ class ShivOnly(unittest.TestCase):
         self.assertEqual(data["notes"], ["evals/trials.json: 2 malformed trial record(s) skipped",
                                          "engine-qualifications.jsonl: 5 unreadable or incomplete line(s) skipped"])
 
+    @outside_sandbox("a localhost socket", loopback)
     def test_detail_paths_refuse_agents_shiv_did_not_launch(self):
         a = self.task()
         self.launch(a, "aaa1")

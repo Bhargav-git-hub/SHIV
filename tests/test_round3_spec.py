@@ -15,6 +15,7 @@ from unittest import mock
 from scripts import check_clean
 from shiv import isolated, knowledge, vscode
 from shiv.runner import procs, stages, store
+from tests import outside_sandbox
 
 
 class RoundThreeTests(unittest.TestCase):
@@ -86,6 +87,7 @@ class RoundThreeTests(unittest.TestCase):
             ):
                 knowledge.build()
 
+    @outside_sandbox("a nested sandbox")
     def test_linked_worktree_status_reads_only_approved_home_paths(self):
         env = {key: value for key, value in os.environ.items()
                if not key.startswith("GIT_")}

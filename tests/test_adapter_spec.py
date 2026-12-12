@@ -18,6 +18,7 @@ from shiv.adapter import AdapterError, in_scope, load
 from shiv.runner import stages
 from shiv.runner.procs import extract_tree
 from shiv.runner.store import Store
+from tests import outside_sandbox
 
 
 SMOKE = textwrap.dedent("""\
@@ -46,6 +47,7 @@ REPLAYER = textwrap.dedent("""\
 """)
 
 
+@outside_sandbox("a nested sandbox")
 @unittest.skipUnless(sys.platform == "darwin", "requires the macOS isolation backend")
 class AdapterSpecTests(unittest.TestCase):
     one = "app/fixtures/one"

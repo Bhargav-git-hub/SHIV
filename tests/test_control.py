@@ -17,6 +17,7 @@ from unittest import mock
 from shiv.monitor import control as ctl, server
 from shiv.runner import flow, stages, store as store_mod
 from shiv.runner.store import Store
+from tests import loopback, outside_sandbox
 
 
 class ControlActions(unittest.TestCase):
@@ -111,6 +112,7 @@ class ControlActions(unittest.TestCase):
             self.c.act(self.sid, self.csrf, "stop", {"pid": 1})
 
 
+@outside_sandbox("a localhost socket", loopback)
 class ControlHTTP(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
