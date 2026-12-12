@@ -2,7 +2,11 @@
 
 - Scope: framework code and generic docs only. Never add project material (adapters, eval cases,
   fixtures, task logs, reviews, names of projects, chips, people or hosts); it belongs in that
-  project's workspace. Runtime data goes to `$SHIV_HOME` (default `~/.shiv`), never the repo.
+  project's workspace. Runtime data goes to `$SHIV_HOME` (default `~/.shiv`), never the repo,
+  including working copies made during a run (frozen replay inputs live in `$SHIV_HOME/runs/<run>`).
+- File access beyond this checkout and `$SHIV_HOME` is opt-in per machine (`"roots"`, `"writes"`,
+  `"deny"` in `$SHIV_HOME/config.json`; these lists start empty) plus what a project's adapter names
+  (its repo, worktree folder and records folder).
 - Guard: `.git/hooks/pre-commit` -> `scripts/check_clean.py` (install:
   `ln -sf ../../scripts/check_clean.py .git/hooks/pre-commit`). Check all tracked files:
   `python3 scripts/check_clean.py --all`. The denylist is local (`$SHIV_HOME/denylist.txt`).
@@ -15,7 +19,8 @@
 - Tests: synthetic transcripts only (no real transcripts or paths in fixtures).
 - Push only with the owner's yes; no remote is configured by default.
 - Operating rules for every agent (where files go, file handling, keeping records current, context
-  and compaction): `docs/OPERATING_RULES.md`. Run Shiv sessions from this main checkout so the SessionStart
+  and compaction): `docs/OPERATING_RULES.md`. A Shiv session's working folder must be this checkout
+  (for Claude Code in VS Code, see CLAUDE.md). Run Shiv sessions from this main checkout so the SessionStart
   hook in the untracked `.claude/settings.local.json` (fixed path to this checkout) prints
   `python3 -m shiv.brief resume` after startup, resume and compaction. Every subagent packet ends with `python3 -m shiv.brief task --run R --task T`.
 - Unit tests: `python3 -m unittest discover -s tests -t . -v` (and `-s tests` without `-t`; both

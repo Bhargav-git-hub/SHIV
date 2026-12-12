@@ -97,13 +97,25 @@ Optional, described in [docs/SETUP.md](docs/SETUP.md):
    ```sh
    python3 -m shiv.adapter check ~/work/example/shiv-adapter.json
    ```
-2. **Start Claude Code in the OpenShiv folder** and give Shiv the task and the adapter, for example:
+2. **Open a chat with Shiv.** Shiv is a Claude Code session whose working folder is the OpenShiv
+   checkout; only there does it load Shiv's rules, startup brief, permissions and sandbox.
+   - *As a chat in VS Code:* Claude Code's extension (checked in version 2.1.341) runs its chats in
+     the window's first folder. Open a workspace whose first folder is the OpenShiv checkout, with
+     your project folders after it ([template](docs/SETUP.md#talking-to-shiv)). Every Claude Code
+     chat in that window is Shiv; it works on your project folders under Shiv's own permissions and
+     sandbox, since the other folders' hooks, permissions and sandbox do not load.
+   - *In a terminal:* `cd SHIV && claude`.
+
+   The first time, Claude Code asks whether to trust the folder; once Shiv's access rules have been
+   applied, it lists the ones they pre-approve. `/status` shows which settings loaded; `/model`
+   switches the model at any time.
+3. **Give Shiv the task and the adapter**, for example:
    *"Using the adapter at ~/work/example/shiv-adapter.json, fix the date parsing bug in lib/parser
    and take it through the full workflow."* Shiv creates the run (`python3 -m shiv.runner run-new
    --title ... --adapter ...`, which prints the run id as `"run": "run-..."`), launches the roles as
    subagents, runs the independent tests and gates, and asks you before anything outward. For the
    live stage, Shiv only writes a draft; you run it.
-3. **Follow the run:** `python3 -m shiv.runner list`, then `python3 -m shiv.runner show --run RUN`
+4. **Follow the run:** `python3 -m shiv.runner list`, then `python3 -m shiv.runner show --run RUN`
    for its tasks, gates and checker results, and `python3 -m shiv.evals report` for scores.
    Optionally, start the monitor with `python3 -m shiv.monitor.server` and open the URL it prints
    (the URL carries an access token); the Control tab's sign-in code is printed once at start.
@@ -128,11 +140,22 @@ Optional, described in [docs/SETUP.md](docs/SETUP.md):
 | `python3 -m shiv.publish sync \| status` | Mirror this repo into a second, publishable copy after the guard has checked every file, message and identity. Never pushes. |
 | `python3 -m shiv.mcp_server` | The same data in the Claude desktop app (read-only MCP over stdio). |
 
-## Where things live
+## What it reads, writes and keeps
 
-- **This repo:** framework code, generic role definitions (`roles/`) and docs only.
-- **`~/.shiv`** (`$SHIV_HOME`): telemetry, run records, eval cases, logs, local config and the commit
-  denylist.
+- **Always:** this checkout and `~/.shiv` (`$SHIV_HOME`).
+- **Only what you allow, per machine:** `~/.shiv/config.json` lists the folders agents may read,
+  the paths they may write (for example files shared with other models or tools) and the paths they
+  may never read. These lists start empty. A project's adapter adds that project's repo, its worktree folder
+  and its records folder.
+- **This repo:** its tracked files are framework code, generic role definitions (`roles/`) and docs
+  only; it never holds or pulls in project files. Machine-local setup files in the checkout, such as
+  `.claude/settings.local.json`, are not tracked.
+- **`~/.shiv`:** telemetry (metadata only, no message text), run records, logs, eval cases, local
+  config, the commit denylist, and working copies made during a run, such as the frozen inputs of a
+  replay stage (`~/.shiv/runs/<run>`). The knowledge pack stores paths and hashes, not file
+  contents. None of this is pushed; git pushes only the guard-checked framework copy
+  (`~/.shiv/publish/SHIV.git`). Separately, the engines you configure (Claude Code, Codex) receive
+  the task packets and the knowledge you have cleared them for.
 - **Each project's own workspace:** its adapter, task files and reviews.
 - **The guard** (`scripts/check_clean.py`) blocks commits that add runtime files (`*.db`, `*.log`,
   `*.jsonl`, anything under `data/`, `runs/` or `projects/`) or a term from your local denylist

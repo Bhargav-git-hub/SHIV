@@ -1,6 +1,7 @@
 # Setting up OpenShiv
 
-OpenShiv needs Python 3.11+ and git. Everything else is optional and detected.
+OpenShiv needs macOS (the verified platform), Python 3.11+, git, and Claude Code to run the agents.
+Everything else is optional and detected.
 
 ## On a new machine
 
@@ -34,6 +35,41 @@ version on the branch with the guard, then writes a bundle of that branch only. 
 machine may receive the code is the owner's policy decision. Runtime data, adapters and the
 knowledge pack never travel with it.
 
+## Talking to Shiv
+
+Shiv is a Claude Code session whose working folder is this checkout. Claude Code loads the startup
+brief hook, the permission rules and the sandbox from the session's working folder only. Folders
+added to a session give file access; their hooks, permissions and sandbox do not load (they can
+still supply skills, commands, subagents and some plugin settings, and their `CLAUDE.md` with
+`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`). Work in the project folders stays under Shiv's own
+permissions and sandbox.
+
+- **VS Code chat.** The Claude Code extension runs every chat in the window's first folder (checked
+  in extension 2.1.341). Save a workspace file outside the repo, because it names your own paths,
+  for example `~/.shiv/Shiv.code-workspace`:
+
+  ```json
+  {
+    "folders": [
+      { "name": "Shiv (OpenShiv)", "path": "/path/to/SHIV" },
+      { "name": "my-project", "path": "/path/to/my-project" }
+    ]
+  }
+  ```
+
+  Open it with File → Open Workspace from File… (or `code -n ~/.shiv/Shiv.code-workspace`). Every
+  Claude Code chat in that window is Shiv; the project folders are there to read and edit. Keep
+  another window for plain Claude Code on the project.
+- **Terminal.** `cd SHIV && claude`.
+- **First start.** Claude Code asks whether to trust the folder. Once `python3 -m shiv.knowledge
+  access --apply` (below) has written `.claude/settings.local.json`, the prompt lists the rules it
+  pre-approves. `/status` shows which setting sources loaded.
+- **Models.** No role definition sets a model: `/model` switches the session's model, and its
+  subagents follow it by default. Headless engine runs use the engine's `model` in
+  `$SHIV_HOME/config.json` (see "Engines and company data"); a named engine for another model is
+  picked per run (`python3 -m shiv.evals trial-run --trial T --engine NAME`). Observed on 2026-12-11:
+  a one-word headless call on `claude-fable-5-2` cost $1.48 in total.
+
 ## Support matrix (verified 2026-12-10)
 
 | Platform | Isolation backend | Status |
@@ -66,11 +102,14 @@ Owner decisions (2026-12-10):
 ```json
 "engines": {"claude": {"kind": "claude", "data": "company", "model": "claude-opus-5-5"},
             "codex":  {"kind": "codex",  "data": "company", "tools": false},
+            "fable":  {"kind": "claude", "data": "company", "model": "claude-fable-5-2"},
             "local":  {"kind": "command", "data": "company", "local": true,
                        "argv": ["<model runner>", "<model>"]}},
 "roles":   {"validator": {"engine": "claude"}}
 ```
 
+- An engine other than the role's own (here `fable`) runs only when picked:
+  `python3 -m shiv.evals trial-run --trial T --engine fable`.
 - `data: "company"` means the owner has cleared that engine to receive company knowledge and
   project packets. Any other engine is refused before anything is sent.
 - A command engine marked `local` runs isolated with no network at all, so the model must run in
