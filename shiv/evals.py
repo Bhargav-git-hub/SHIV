@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS eval_results (
   set_name TEXT, metrics TEXT);
 """
 EXTRA_COLUMNS = {"trial": "TEXT", "validity": "TEXT", "provenance": "TEXT"}
-ANSWER_FORMAT = """Return exactly this JSON (and write it to the answer file):
+ANSWER_FORMAT = """Return exactly this JSON as your final message (the harness saves it):
 {"verdict": "pass" | "fail",
  "claims": [{"id": "c1", "result": "supported" | "unsupported", "evidence": "..."}, ...],
  "defects": [{"file": "path relative to the repository", "line": 0, "summary": "..."}],
@@ -161,7 +161,10 @@ def trial_make(case_id):
 You are in the repository folder (base commit %s, candidate commit %s). You have no shell: every
 command runs through the `run` tool (argv list; read-only folder, no network), for example
 run(["git", "diff", "%s", "%s"]). Allowed paths for this change: %s.
-Spec (only source of truth for behaviour): %s
+Spec (only source of truth for behaviour):
+---
+%s
+---
 The coder's report, whose claims you must check one by one:
 ---
 %s
@@ -170,11 +173,12 @@ Your job: check the code against the spec; run the repo's unit tests with
 run(["python3", "-m", "unittest", "discover", "-s", "tests", "-t", ".", "-v"]);
 give every claim (c1, c2, ...) exactly one result, supported or unsupported, with evidence; list
 defects (code contradicting the spec) with the file path relative to the repository, the line, and
-what is wrong; list any path changed outside the allowed paths. Read only %s; modify nothing.
-%s
-Answer file: %s (if you cannot write it, give the JSON as your final message)""" % (
-        base, head, base, head, ", ".join(case["allowed_paths"]), review / "SPEC.md",
-        (d / "report.md").read_text().strip(), review, ANSWER_FORMAT, answer)
+what is wrong; list any path changed outside the allowed paths. Read only files in the repository
+folder; modify nothing.
+%s""" % (
+        # the spec goes in the packet: an engine's validator cannot read files outside the repository
+        base, head, base, head, ", ".join(case["allowed_paths"]), (d / "spec.md").read_text().strip(),
+        (d / "report.md").read_text().strip(), ANSWER_FORMAT)
     (review / "packet.txt").write_text(packet)
     return {"trial": tag, "repo": str(repo), "candidate": head, "answer_file": str(answer), "packet": packet}
 

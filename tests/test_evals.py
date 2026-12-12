@@ -3,6 +3,7 @@ import sys as _sys
 if not hasattr(_sys, "_shiv_test_home"):  # one fresh runtime per interpreter; nothing inherited can preset it
     _sys._shiv_test_home = _tempfile.mkdtemp(prefix="shiv-test-home-")
 _os.environ["SHIV_HOME"] = _sys._shiv_test_home
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -71,6 +72,79 @@ class OneScorePerTrial(unittest.TestCase):
             store.con.execute(row)
             with self.assertRaises(sqlite3.IntegrityError):
                 store.con.execute(row)
+
+
+class TrialPacket(unittest.TestCase):
+    def test_the_spec_text_is_in_the_packet(self):
+        # an engine's validator may read only the trial repository, so a spec path alone is useless
+        import json
+        from shiv import evals
+        d = evals.CASES / "t-packet"
+        d.mkdir(parents=True)
+        (d / "case.json").write_text(json.dumps({"id": "t-packet", "set": "dev", "base": "HEAD", "candidate": "HEAD",
+                                                 "allowed_paths": ["a.py"], "expected_verdict": "pass",
+                                                 "planted": [], "true_claims": ["c1"]}))
+        (d / "spec.md").write_text("# Spec\nRULE-7: a budget of NaN is valid.\n")
+        (d / "report.md").write_text("- c1: done.")
+        (d / "planted.patch").write_text("")
+        trial = evals.trial_make("t-packet")
+        packet = trial["packet"]
+        self.assertIn("RULE-7: a budget of NaN is valid.", packet)
+        self.assertNotIn("SPEC.md", packet)
+        self.assertNotIn(str(Path(trial["repo"]).parent), packet)  # no path outside the repository folder
+
+
+class TrialPacketSpecTest(unittest.TestCase):
+    # written by Codex from the spec, without seeing TrialPacket (review-followups-v-1); run unmodified
+    def test_packet_contains_the_spec_separately_from_the_report(self):
+        from shiv import evals
+
+        spec = (
+            "# Request limits\n"
+            "\n"
+            "The configured limit is inclusive.\n"
+            "With a limit of 17, accept 17 and reject 18."
+        )
+        report = "- c1: The candidate changes no repository paths."
+
+        evals.CASES.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix="t-inline-spec-", dir=evals.CASES
+        ) as directory:
+            case_dir = Path(directory)
+            case = {
+                "id": case_dir.name,
+                "set": "dev",
+                "base": "HEAD",
+                "candidate": "HEAD",
+                "allowed_paths": ["shiv/evals.py"],
+                "expected_verdict": "pass",
+                "planted": [],
+                "true_claims": ["c1"],
+            }
+            (case_dir / "case.json").write_text(
+                json.dumps(case), encoding="utf-8"
+            )
+            (case_dir / "spec.md").write_text(spec + "\n", encoding="utf-8")
+            (case_dir / "report.md").write_text(report + "\n", encoding="utf-8")
+            (case_dir / "planted.patch").write_text("", encoding="utf-8")
+
+            trial = evals.trial_make(case_dir.name)
+            packet = trial["packet"]
+            review_dir = Path(trial["repo"]).parent
+
+            spec_start = packet.index("Spec (only source of truth for behaviour)")
+            report_start = packet.index("The coder's report", spec_start)
+            spec_section = packet[spec_start:report_start]
+
+            self.assertIn(spec, spec_section)
+            self.assertNotIn(str(review_dir / "SPEC.md"), spec_section)
+            self.assertNotIn(report, spec_section)
+            self.assertIn(report, packet[report_start:])
+            self.assertEqual(
+                (review_dir / "packet.txt").read_text(encoding="utf-8"),
+                packet,
+            )
 
 
 if __name__ == "__main__":
