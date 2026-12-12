@@ -1,35 +1,168 @@
 # OpenShiv
 
-A reusable multi-agent setup on Claude Code. Builders are separate from checkers: Codex writes the
-acceptance tests and a fresh Claude agent validates. Every agent is observable, and agent definitions
-change only through measured evaluation. Design: [docs/DESIGN.md](docs/DESIGN.md); org and gates:
-[docs/ORG.md](docs/ORG.md); rules for every agent: [docs/OPERATING_RULES.md](docs/OPERATING_RULES.md).
+OpenShiv turns Claude Code into a small, supervised software team. One Claude Code session,
+Shiv, plans the work and hands it to separate agents that design, build, test and check it. The
+agents that build never judge their own work: Codex writes the acceptance tests from the spec, and a
+fresh Claude agent checks every claim against the evidence. Each agent's tokens, time, files and
+test results are recorded. Agent instructions are versioned files, compared in measured trials;
+today these are development trials only, and replacing a role's definition is switched off.
 
-## What runs today
+OpenShiv is a framework only. It knows nothing about any one project: a project plugs in through one
+adapter file kept in that project's own workspace.
+
+## What it gives you
+
+- **Builders separate from checkers.** The tester (Codex) writes the acceptance suite from the spec
+  and interfaces only, and the suite is frozen by hash before any coder test or fix is shown to it.
+  The validator starts with a fresh context and checks claims against primary evidence.
+- **A fixed workflow.** A state machine, not a model, moves each task through plan → build →
+  independent test → validate → evaluate → integrate. Integration needs recorded checker results.
+- **Budgets and an org tree.** Shiv is the CEO; directors own one function each, with managers and
+  engineers below them (depth at most 3, at most 5 direct reports). Every run has token and
+  wall-clock budgets; exceeding one stops the run and its child processes.
+- **Isolation.** The commands OpenShiv runs on project code (acceptance tests, adapter stages, the
+  validator's commands) run inside its sandbox (macOS `sandbox-exec`): read-only, no network unless
+  a task allows it. Where the sandbox has not passed its self-test, OpenShiv refuses to run them.
+  Codex runs in its own read-only sandbox.
+- **Your yes for outward actions.** Pushes, messages, connector writes, installs, and bench or
+  hardware commands need your approval. The optional walls enforce this in Claude Code: root-owned
+  hooks in its managed settings that ask before such actions and that agents cannot change.
+- **A local monitor.** A web page on `127.0.0.1`: live org chart, agents, runs, evals, and a Control
+  tab for you (pause, resume, cancel, integrate).
+- **Measured tuning.** A new version of a role definition is compared with the current one in
+  trials under a rule frozen in advance. Today these are development trials only; replacing a
+  definition is switched off ([docs/TUNING.md](docs/TUNING.md)).
+
+## The team
+
+| Role | Runs on | Job | Never |
+|---|---|---|---|
+| Shiv (orchestrator, "CEO") | the main Claude Code session | plans, launches tasks, integrates, monitors | judges its own work |
+| Architect | Claude subagent | design options, interfaces, decision records | writes production code |
+| Coder | Claude subagent, or Codex as a patch author | builds in an assigned worktree, with its own unit tests | edits the suite that judges it |
+| Tester | Codex (read-only) | writes the acceptance suite from the spec | edits code |
+| Validator | Claude, fresh context | checks claims against evidence; returns a strict verdict | changes what it checks |
+| Evaluator | Claude subagent | mutation scores, role scores, cost | tunes on held-out cases |
+
+Claude Code subagents cannot start subagents, so a lead returns child-task requests and the runner
+checks each one (scope, budget, depth) before Shiv launches it. Details: [docs/DESIGN.md](docs/DESIGN.md)
+and [docs/ORG.md](docs/ORG.md).
+
+## Requirements
+
+- **macOS.** The only verified platform. On Linux the bubblewrap backend exists, but its self-test
+  fails until host Unix sockets are blocked, so OpenShiv refuses to run project code there. WSL2
+  uses the Linux backend and has the same limit; native Windows has no backend.
+- **Python 3.11+ and git.** Standard library only: nothing to `pip install`. The walls' hooks run
+  on the system `/usr/bin/python3`.
+- **Claude Code** (`claude`) to run the agents.
+- **Codex CLI** (`codex`) for the tester role and independent reviews. Not needed for the
+  self-check below.
+- Node 20.19+ only if you change the monitor page.
+
+## Set up
+
+```sh
+git clone https://github.com/Bhargav-git-hub/SHIV.git && cd SHIV
+python3 -m shiv.setup            # safe to rerun; prints what it did and what it left alone
+python3 -m shiv.verify           # end-to-end self-check on a synthetic project
+```
+
+`shiv.setup` creates `~/.shiv` (override with `$SHIV_HOME`) with a config template and an empty
+commit denylist, installs the repo's pre-commit and pre-push guard hooks, runs the sandbox
+self-test, and links the role definitions into Claude Code when `claude` is installed. It never
+overwrites an existing file or hook without saying so. `python3 -m shiv.setup --check` only
+reports.
+
+`shiv.verify` runs every phase on a synthetic project, in a throwaway runtime: setup, the sandbox
+self-test, telemetry, a full run through all stages with mutation scoring, org rules, adapter
+stages, role definitions, the knowledge pack and the monitor. It takes about 10 seconds and should end with `0 failed`.
+`python3 -m shiv.verify --live` checks this machine instead: its walls, knowledge pack, engine
+containment, and one real validator trial through Claude Code (about $0.40).
+
+Optional, described in [docs/SETUP.md](docs/SETUP.md):
+- **Walls** (macOS, needs `sudo`): from the checkout, `sudo SHIV_REPO="$PWD" scripts/install_walls.sh`.
+  It previews every change and installs only after you type `yes`. See "Walls" in
+  [docs/ORG.md](docs/ORG.md).
+- **Knowledge pack, session access rules and connectors**: which files agents must read, what they
+  may read and write, and which work tools (chat, mail, issue trackers) they may read from. All of it
+  stays in `~/.shiv`, never in the repo.
+
+## Use it
+
+1. **Describe your project in an adapter:** a `shiv-adapter.json` in that project's own workspace.
+   Start from the example in [docs/ADAPTERS.md](docs/ADAPTERS.md#the-file). It names the repo and
+   base branch, the paths agents may change, protected paths, the offline test suites, and the
+   stages from saved inputs to a live run. Check it:
+   ```sh
+   python3 -m shiv.adapter check ~/work/example/shiv-adapter.json
+   ```
+2. **Start Claude Code in the OpenShiv folder** and give Shiv the task and the adapter, for example:
+   *"Using the adapter at ~/work/example/shiv-adapter.json, fix the date parsing bug in lib/parser
+   and take it through the full workflow."* Shiv creates the run (`python3 -m shiv.runner run-new
+   --title ... --adapter ...`, which prints the run id as `"run": "run-..."`), launches the roles as
+   subagents, runs the independent tests and gates, and asks you before anything outward. For the
+   live stage, Shiv only writes a draft; you run it.
+3. **Follow the run:** `python3 -m shiv.runner list`, then `python3 -m shiv.runner show --run RUN`
+   for its tasks, gates and checker results, and `python3 -m shiv.evals report` for scores.
+   Optionally, start the monitor with `python3 -m shiv.monitor.server` and open the URL it prints
+   (the URL carries an access token); the Control tab's sign-in code is printed once at start.
+
+## Command reference
 
 | Command | What it does |
 |---|---|
-| `python3 -m shiv.telemetry.collect` | Reads Claude Code transcripts (`~/.claude/projects`) into `$SHIV_HOME/shiv.db` (default `~/.shiv`). Metadata only, no message text. |
-| `python3 -m shiv.verify [--live]` | End-to-end check of every phase on a synthetic project in a throwaway runtime; `--live` adds this machine's walls, knowledge, engine containment and one validator trial (about $0.40). |
-| `python3 -m shiv.setup [--check \| export --out FILE]` | Set up this machine (idempotent), report, or export a checked bundle of the repo. Guide and support matrix: `docs/SETUP.md`. |
-| `python3 -m shiv.publish sync \| status` | Mirror this repo's current commit into the publish copy (`$SHIV_HOME/publish/SHIV.git`, a bare clone of the owner's personal GitHub repo) after the repo guard has checked every file, the message and the identity; the post-commit hook runs it after every commit. Never pushes. |
-| `python3 -m shiv.monitor.server [--port 8765] [--read-only]` | Local monitor. Open the URL it prints (it carries an access token). Tabs: Org (live org chart of Shiv's org: each agent's status, live work and sign-offs), Agents, Runs (org tree, gates, budgets, events), Evals, Control (sign in with the code printed once at start: pause, resume, cancel, close, stop runner processes, accept replay changes, integrate, open in VS Code). |
-| `python3 -m shiv.runner ...` | The run record: tasks, gates, budgets, Codex runs, sandboxed tests, mutation scoring. |
-| `python3 -m shiv.adapter check FILE` | Validate a project's `shiv-adapter.json` (contract: `docs/ADAPTERS.md`). Runs use it with `shiv.runner run-new --adapter FILE` and `shiv.runner stage`. |
-| `python3 -m shiv.evals roles \| report` | Role scores per run and validator trial results. |
-| `python3 -m shiv.tools [--function F \| --matrix]` | Tools each org function may use; `--matrix`: tools by host and gate, and what each engine may use. |
-| `python3 -m shiv.knowledge build\|check\|brief` | Machine-local knowledge pack: index, changes, reading list. |
-| `python3 -m shiv.vscode open --run R` | Open a run's task worktrees and records in VS Code. |
-| `python3 -m shiv.evals trial-run --trial T [--engine E]` | Run a validator trial through an engine (Claude Code, Codex or a command-line model). |
-| `python3 -m shiv.brief task\|resume` | Packet footer for a subagent; resume brief after compaction. |
-| `shiv.mcp_server` | The same data in the Claude desktop app (read-only MCP over stdio). |
-
-Python 3.11+, standard library only. The gates run on the system `/usr/bin/python3` (3.9).
+| `python3 -m shiv.setup [--check \| export --out FILE]` | Set up this machine, report, or export a guard-checked bundle of the repo. |
+| `python3 -m shiv.verify [--live]` | End-to-end self-check (see above). |
+| `python3 -m shiv.monitor.server [--port 8765] [--read-only]` | Local monitor: Org, Agents, Runs, Evals and Control tabs. |
+| `python3 -m shiv.runner ...` | The run record: runs, tasks, gates, budgets, Codex runs, sandboxed tests, mutation scoring, adapter stages, worktrees. |
+| `python3 -m shiv.adapter check FILE` | Validate a project adapter. |
+| `python3 -m shiv.telemetry.collect` | Read Claude Code transcripts into `~/.shiv/shiv.db`: metadata only, no message text. |
+| `python3 -m shiv.evals roles \| report \| trial-make \| trial-run \| trial-score` | Role scores per run, and validator trials with planted defects. |
+| `python3 -m shiv.tune install` | Link the role definitions into Claude Code. |
+| `python3 -m shiv.tools [--function F \| --matrix]` | Tools each function may use, by host and gate. |
+| `python3 -m shiv.knowledge build \| check \| brief` | The machine-local knowledge pack: index, changes, reading list. |
+| `python3 -m shiv.connectors probe \| status` | Check which work-tool connectors agents can read from. |
+| `python3 -m shiv.brief task \| resume` | Packet footer for a subagent; resume brief after a restart or compaction. |
+| `python3 -m shiv.vscode open --run R` | Open a run's worktrees and records in VS Code. |
+| `python3 -m shiv.publish sync \| status` | Mirror this repo into a second, publishable copy after the guard has checked every file, message and identity. Never pushes. |
+| `python3 -m shiv.mcp_server` | The same data in the Claude desktop app (read-only MCP over stdio). |
 
 ## Where things live
 
-- This repo: framework code and generic docs only.
-- `$SHIV_HOME` (`~/.shiv`): telemetry DB, run records, eval cases, logs, local config, commit denylist.
-- Project material (adapters, task files, reviews) stays in each project's own workspace.
-- The commit guard `scripts/check_clean.py` blocks runtime data and denylisted terms.
-- The gates are installed root-owned; see "Walls" in [docs/ORG.md](docs/ORG.md).
+- **This repo:** framework code, generic role definitions (`roles/`) and docs only.
+- **`~/.shiv`** (`$SHIV_HOME`): telemetry, run records, eval cases, logs, local config and the commit
+  denylist.
+- **Each project's own workspace:** its adapter, task files and reviews.
+- **The guard** (`scripts/check_clean.py`) blocks commits that add runtime files (`*.db`, `*.log`,
+  `*.jsonl`, anything under `data/`, `runs/` or `projects/`) or a term from your local denylist
+  (`~/.shiv/denylist.txt`). Setup leaves the denylist empty: add your own project and company names.
+  The pre-push hook re-checks every tracked file.
+
+## Status
+
+- Platforms: tested on macOS only (see Requirements). Full support matrix:
+  [docs/SETUP.md](docs/SETUP.md).
+- What has been run: the self-check takes the whole workflow through a synthetic project. Claude
+  Code runs validator trials end to end. Codex runs in its own read-only sandbox, outside OpenShiv's,
+  so it gets text-only roles (the tester's suite, reviews, and patches the runner checks and
+  applies); the patch path has been run once live on a synthetic project. A command-line model has
+  been run with a stub only. See [docs/SETUP.md](docs/SETUP.md) for the verified configurations.
+- Tuning runs development trials only. Promotion of a new role version is off until its
+  preconditions are met ([docs/TUNING.md](docs/TUNING.md)).
+
+## Documentation
+
+| Doc | Covers |
+|---|---|
+| [docs/DESIGN.md](docs/DESIGN.md) | Design: workspaces, roles, orchestration, run record, monitor, evaluation, tuning |
+| [docs/ORG.md](docs/ORG.md) | Org tree, rules, tools per function, gates and walls |
+| [docs/SETUP.md](docs/SETUP.md) | Setup, support matrix, engines, knowledge pack, connectors |
+| [docs/ADAPTERS.md](docs/ADAPTERS.md) | The project adapter contract and its stages |
+| [docs/OPERATING_RULES.md](docs/OPERATING_RULES.md) | Rules every agent follows |
+| [docs/TUNING.md](docs/TUNING.md) | How role definitions are tested and changed |
+| [AGENTS.md](AGENTS.md) | Instructions for agents working on this repo |
+
+## License
+
+MIT. See [LICENSE](LICENSE).
