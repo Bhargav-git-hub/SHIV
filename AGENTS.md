@@ -21,10 +21,18 @@
 - Unit tests: `python3 -m unittest discover -s tests -t . -v` (and `-s tests` without `-t`; both
   must pass). Every test module starts with the runtime header, which points `SHIV_HOME` at a fresh
   throwaway folder kept in interpreter state, so no test can touch the real `~/.shiv`. Keep it on
-  new test modules. Inside a sandbox (an engine's `run` tool, Claude Code's sandboxed shell) the
-  tests marked `@outside_sandbox` skip, with the reason in the output, so a pass there does not cover
+  new test modules. Inside a sandbox (an engine's `run` tool, Claude Code's sandboxed shell), tests
+  marked `@outside_sandbox` may skip, with the reason in the output, so a pass there does not cover
   them. Before committing any change, also run the suite on macOS outside a sandbox, where nothing
-  skips.
+  skips; check the skip lines before claiming coverage. Helpers are in `tests/__init__.py`. A new
+  test that needs a nested sandbox, a localhost socket, `ps` or Directory Services carries
+  `@outside_sandbox(needs, works=None)`; `works` is a probe (`loopback`, `ps_runs`,
+  `directory_services`) so that it skips only where the need is refused. A test that only needs
+  isolated commands to run carries `@isolation_incidental` on the method and on its class: inside a
+  sandbox the class part patches `procs.qualified` and `procs._wrap` before `setUp`, for marked
+  tests only, so their commands run unwrapped. Keep `@outside_sandbox` on any assertion that only
+  Shiv's own profile makes true (a refusal, a read-only path, denied network, reads or stat under
+  home); unwrapped, it could pass without testing that.
 - Setup, export and the support matrix: `docs/SETUP.md` (`shiv/setup.py`). Engines (`shiv/engines.py`)
   run roles on Claude Code, Codex or a command-line model; project code runs only through
   `procs.isolate` or `shiv/isolated.py`, after the backend's self-test. Knowledge pack:
@@ -59,8 +67,9 @@
   reported, with journal.json in the call's folder). The lock fences runner steps only, not agents
   writing the worktree. Integration still needs test and validate gates from tasks outside the
   build side and an evaluate gate, all on that commit.
-- Changes to `scripts/bash_gate.py`, `scripts/mcp_gate.py`, `$SHIV_HOME/auto_tools.json` or the ask
-  rules take effect only after the owner runs the installer. The run tool
+- Changes to `scripts/bash_gate.py`, `scripts/mcp_gate.py`, `scripts/install_walls.sh`,
+  `$SHIV_HOME/auto_tools.json` or the ask rules take effect only after the owner runs the installer
+  with sudo. When only a test fails on the installer (for example in a sandbox), fix the test. The run tool
   (`mcp__shiv-isolated__run`) must stay on the MCP allowlist.
 - The monitor and the desktop connector show Shiv's own agents only. A Claude subagent counts as
   Shiv's only through its launch record: `task-state --state launched --agent-id A` stores the
@@ -102,7 +111,27 @@
   `python3 -m shiv.publish sync`, which checks every file, the message and the identity with the
   repo guard before writing anything there; a denylisted file stops it and leaves the copy unchanged.
   Fix the cause here; never edit the publish copy by hand, and never push it without the owner's yes
-  (he pushes every other week).
+  (he pushes every other week). The push (`git -c credential.helper= -C ~/.shiv/publish/SHIV.git
+  push origin main`) asks for his GitHub login at the terminal, which a headless session cannot
+  answer. Afterwards check that `git -C ~/.shiv/publish/SHIV.git ls-remote origin refs/heads/main`
+  shows the copy's `main` commit.
 - Sign-offs are attributed only through stored links: the run's build gate names the coder task,
   and later gates on the same candidate sign off that task's work. Anything else is listed as not
   linked to an assignment.
+
+## Gotchas (learned 2026-12-11)
+
+- To see the suite as an engine's validator does, export the tracked files as a git repo
+  (`git ls-files -z | tar --null -T - -cf - | tar -x -C DIR`, then `git init`, `git add -A` and a
+  commit in DIR; `git add` new files here first, or the export misses them). Run it with
+  `procs.run_isolated`, the function the run tool calls, with the PATH that `shiv/mcp_isolated.py`
+  sets. Without `.git` the tests that call `git archive HEAD` fail for that reason alone.
+- zsh does not split an unquoted variable by default, so `$t` holding `-t .` reaches the command as
+  one argument. Run the two discover forms as separate commands.
+- Validator trials: the packet carries the spec text, because an engine's validator may read only
+  the trial repository (`engines.CONTAINMENT`). trial-make, trial-run and trial-score all rewrite
+  `$SHIV_HOME/evals/trials.json` without a lock, so run one at a time.
+- Dev cases: a change is a new revision, with its reason in `revision_notes`; results compare only
+  within one `case_rev`. `planted.patch` may also carry a change that is not a defect, such as making
+  a test runnable in the trial sandbox. A criterion the scorer cannot judge goes into `case.json`
+  before any run and is judged by hand, by Claude and Codex separately.
